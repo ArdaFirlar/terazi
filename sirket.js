@@ -89,9 +89,9 @@
         <div class="ara-b" style="left:${P(dg.kotu)}%;width:${P(dg.iyi) - P(dg.kotu)}%"></div>
         <div class="baz" style="left:${P(dg.baz)}%"></div>
         ${f.son ? `<div class="fiyat" style="left:${P(f.son)}%"></div><div class="fe" style="left:${P(f.son)}%;${Math.abs(P(f.son) - P(dg.baz)) < 22 ? 'top:84px' : ''}">Fiyat ${B.dolar(f.son)}</div>` : ''}
-        <div class="le num" style="left:${P(dg.kotu)}%">Kötü ${B.dolar(dg.kotu)}</div>
+        <div class="le num" style="left:${P(dg.kotu)}%;${P(dg.kotu) > 18 ? 'transform:translateX(-100%)' : ''}">Kötü ${B.dolar(dg.kotu)}</div>
         <div class="le num" style="left:${P(dg.baz)}%;transform:translateX(-50%);color:var(--good);top:16px">Baz ${B.dolar(dg.baz)}</div>
-        <div class="le num" style="left:${P(dg.iyi)}%;transform:translateX(-100%)">İyi ${B.dolar(dg.iyi)}</div>
+        <div class="le num" style="left:${P(dg.iyi)}%;${P(dg.iyi) > 82 ? 'transform:translateX(-100%)' : ''}">İyi ${B.dolar(dg.iyi)}</div>
       </div>
       <div class="kpi" style="margin-top:20px">
         <div><div class="e" style="font-size:12px;color:var(--muted)">İskonto (baza göre)</div><div class="num ${B.renk(dg.iskonto)}" style="font-size:22px;margin-top:4px">${B.yuzde(dg.iskonto)}</div></div>

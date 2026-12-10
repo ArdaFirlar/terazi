@@ -131,7 +131,7 @@
     let pf = null;
     if (V.yerelMi) pf = await V.portfoy().catch(() => null);
     const bugun = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
-    const alim = top.filter(x => x.x > 0 && x.y > 0).length;
+    const alim = d.alim_bolgesi != null ? d.alim_bolgesi : top.filter(x => x.x > 0 && x.y > 0).length;
     const kpi = V.yerelMi ? `
       <div class="kart"><div class="e">Portföy (USD)</div><div class="d num">${pf && pf.toplam_usd ? B.dolar(pf.toplam_usd, 0) : '$—'}</div>
         <div class="a num ${pf && pf.maliyet_usd ? B.renk(pf.toplam_usd - pf.maliyet_usd) : ''}">${pf && pf.maliyet_usd ? (pf.toplam_usd >= pf.maliyet_usd ? '▲ ' : '▼ ') + B.yuzde(pf.toplam_usd / pf.maliyet_usd - 1, 1) + ' maliyete göre' : 'işlem ekleyin'}</div></div>
