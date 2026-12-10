@@ -1,0 +1,218 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Terazi yerel API",
+    "version": "1.0.0-asama1",
+    "description": "Yerel (127.0.0.1) ve ileride bulut (Cloudflare) sürümünün ortak sözleşmesi."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8765"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "anahtar": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Terazi-Anahtar"
+      }
+    }
+  },
+  "security": [
+    {
+      "anahtar": []
+    }
+  ],
+  "paths": {
+    "/api/durum": {
+      "get": {
+        "summary": "İşçi, model ve kuyruk durumu"
+      }
+    },
+    "/api/harita": {
+      "get": {
+        "summary": "Haritadaki tüm şirketler (x: güvenlik, y: beklenen getiri, −1..+1)"
+      }
+    },
+    "/api/firsatlar": {
+      "get": {
+        "summary": "Fırsatlar ya da tehlikeler",
+        "parameters": [
+          {
+            "name": "tur",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "firsat",
+                "tehlike"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/api/bildirimler": {
+      "get": {
+        "summary": "Son bildirimler"
+      }
+    },
+    "/api/ara": {
+      "get": {
+        "summary": "Şirket ara",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sirket/{ticker}": {
+      "get": {
+        "summary": "Şirket detayı"
+      }
+    },
+    "/api/sirket/{ticker}/finansal": {
+      "get": {
+        "summary": "Finansal grafikler ve karşılaştırmalar",
+        "parameters": [
+          {
+            "name": "siklik",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "yillik",
+                "ceyreklik"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/sirket/{ticker}/segment": {
+      "get": {
+        "summary": "Gelir kaynakları (segment)",
+        "parameters": [
+          {
+            "name": "siklik",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "eksen",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "urun",
+                "faaliyet",
+                "cografya"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/sirket/{ticker}/band": {
+      "get": {
+        "summary": "Son 2 yıl fiyat ve değer aralığı"
+      }
+    },
+    "/api/makro": {
+      "get": {
+        "summary": "Makro göstergeler, altın, enflasyon varsayımı"
+      }
+    },
+    "/api/isler": {
+      "get": {
+        "summary": "İş kuyruğu"
+      }
+    },
+    "/api/isler/{id}/one-al": {
+      "post": {
+        "summary": "İşi öne al"
+      }
+    },
+    "/api/isler/ekle": {
+      "post": {
+        "summary": "Elle iş ekle (fiyat_gunluk, sec_gunluk, degerle_hepsi, site_yayinla…)"
+      }
+    },
+    "/api/model": {
+      "post": {
+        "summary": "Modeli aç/kapat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "acik": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/isci": {
+      "post": {
+        "summary": "İşçiyi duraklat/devam ettir"
+      }
+    },
+    "/api/ayarlar": {
+      "get": {
+        "summary": "Tüm eşik, ağırlık ve varsayımlar"
+      },
+      "put": {
+        "summary": "Ayarları değiştir"
+      }
+    },
+    "/api/portfoy": {
+      "get": {
+        "summary": "Portföy (yalnızca yerel)"
+      },
+      "post": {
+        "summary": "İşlem ekle"
+      }
+    },
+    "/api/portfoy/{id}": {
+      "delete": {
+        "summary": "İşlemi sil"
+      }
+    },
+    "/api/izleme": {
+      "get": {
+        "summary": "İzleme listesi"
+      },
+      "post": {
+        "summary": "Ekle/çıkar"
+      }
+    },
+    "/api/filtreler": {
+      "get": {
+        "summary": "Kayıtlı filtre setleri"
+      },
+      "post": {
+        "summary": "Filtre seti kaydet"
+      }
+    }
+  }
+}

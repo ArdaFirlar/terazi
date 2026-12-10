@@ -1,0 +1,9 @@
+# Gizli ve yerel dosyalar depoya girmez
+gizli/
+veri/
+python/
+kurulum/*.zip
+terazi-yerel.json
+*.env
+*.log
+__pycache__/
