@@ -26,7 +26,8 @@ log = logging.getLogger("terazi.motor")
 # kurlar (FRED) → yabancı ADR oranları → tüm şirketlerin finansalları (ZIP'ten) → yeniden değerleme çalışır.
 # 2: yatırım harcaması etiketleri, IFRS kavramları, yabancı para birimi çevirisi, ADR oranı (karar 79-84).
 # 3: companyfacts'te eksik beyanlar XBRL örneğinden; USD'ye geçen şirketler; ADR deseni genişledi (karar 94-96).
-FACTS_SURUMU = 3
+# 4: gelir kavramı şirket geçmişindeki ikili karşılaştırmayla seçiliyor; IFRS gelir kalemleri (karar 97).
+FACTS_SURUMU = 4
 
 KURULUM_ADIMLARI = [
     ("sec_tickers", "SEC ticker listesi"),

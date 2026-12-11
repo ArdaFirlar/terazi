@@ -13,6 +13,8 @@ from pathlib import Path
 
 # metrik -> (tür, [(taksonomi, kavram), ...]) ; öncelik sırası soldan sağa
 KAVRAMLAR: dict[str, tuple[str, list[tuple[str, str]]]] = {
+    # Gelirde öncelik dönem dönem `gelir_secici` ile yeniden verilir (karar 97): toplam niteliğindeki
+    # kavramlardan, şirketin geçmişinde ikili karşılaştırmada büyük çıkan seçilir.
     "gelir": ("akis", [("us-gaap", "RevenueFromContractWithCustomerExcludingAssessedTax"), ("us-gaap", "Revenues"),
                        ("us-gaap", "SalesRevenueNet"), ("us-gaap", "RevenueFromContractWithCustomerIncludingAssessedTax"),
                        ("us-gaap", "SalesRevenueGoodsNet"), ("us-gaap", "SalesRevenueServicesNet"),
@@ -80,7 +82,8 @@ KAVRAMLAR: dict[str, tuple[str, list[tuple[str, str]]]] = {
 }
 # Yabancı ihraççıların IFRS (ifrs-full) karşılıkları. us-gaap'tan sonra denenir (aynı dönemde us-gaap kazanır).
 IFRS_KAVRAMLAR: dict[str, list[str]] = {
-    "gelir": ["Revenue", "RevenueFromContractsWithCustomers"],
+    "gelir": ["Revenue", "RevenueFromContractsWithCustomers", "RevenueFromSaleOfGoods", "RevenueFromRenderingOfServices",
+              "RevenueAndOperatingIncome"],
     "satis_maliyeti": ["CostOfSales"],
     "brut_kar": ["GrossProfit"],
     "faaliyet_kari": ["ProfitLossFromOperatingActivities"],
@@ -118,6 +121,10 @@ IFRS_KAVRAMLAR: dict[str, list[str]] = {
 for _m, _liste in IFRS_KAVRAMLAR.items():
     KAVRAMLAR[_m][1].extend(("ifrs-full", k) for k in _liste)
 
+# Gelirde yalnızca son çare olan kavramlar: banka brüt faiz geliri ve IFRS'te "gelir + diğer faaliyet gelirleri".
+# Bunlar sıralamaya girmez, hep listenin sonunda kalır.
+GELIR_SON_CARE = {("us-gaap", "InterestAndDividendIncomeOperating"), ("ifrs-full", "RevenueAndOperatingIncome")}
+
 DENETCI_KAVRAMI = ("dei", "AuditorName")
 FORMLAR = {"10-K", "10-Q", "10-K/A", "10-Q/A", "10-KT", "20-F", "20-F/A", "40-F", "40-F/A"}
 _HISSE_METRIK = {"hisse_sayisi", "dolasimdaki_hisse"}
@@ -152,6 +159,56 @@ def para_birimi(facts: dict) -> str:
     return "USD"
 
 
+def gelir_secici(facts: dict):
+    """Şirkete özel gelir kavramı seçimi (karar 97). Dönüş: sec(kavramlar) -> o dönem kullanılacak kavram.
+
+    ASC 606 geliri (RevenueFromContractWithCustomer…) çoğu şirkette toplam gelire eşittir, ama kira, faiz, prim ya
+    da kiralama geliri olanlarda (REIT, sigorta, finans, ORIX) yalnızca bir parçadır; bankalarda komisyon gelirini,
+    bazı IFRS'çilerde (argenx 2023) yalnızca işbirliği gelirini verir. Tersi de olur: NTAP 2024'ten sonra Revenues'u
+    alt kalem için kullanıyor. Bu yüzden kavramlar şirketin tüm geçmişinde ikişer ikişer karşılaştırılır: aynı
+    dönem için ikisi de raporlanmış ve değerleri ayrışmışsa büyük olan (toplam ≥ parça) o çifte bir puan alır. Bir
+    dönemde, o dönem raporlanan kavramlar arasından çiftlerini en çok yenen seçilir; eşitlikte varsayılan sıra.
+    Seçim yalnızca o dönemde hangi kavramların bulunduğuna bağlıdır, yani aynı kavram kümesinde hep aynıdır."""
+    liste = KAVRAMLAR["gelir"][1]
+    sira = {k: i for i, k in enumerate(liste)}
+    # (birim, başlangıç, bitiş) -> {kavram: değer (en son beyan)}
+    donemler: dict[tuple, dict] = {}
+    for taks, kavram in liste:
+        if (taks, kavram) in GELIR_SON_CARE:
+            continue
+        for birim, kayitlar in ((facts.get(taks, {}).get(kavram) or {}).get("units") or {}).items():
+            son: dict[tuple, tuple] = {}
+            for f in kayitlar:
+                if f.get("form") not in FORMLAR or f.get("val") is None or not f.get("start"):
+                    continue
+                anahtar = (birim, f["start"], f.get("end") or "")
+                beyan = f.get("filed") or ""
+                if anahtar not in son or beyan >= son[anahtar][0]:
+                    son[anahtar] = (beyan, float(f["val"]))
+            for anahtar, (_, v) in son.items():
+                donemler.setdefault(anahtar, {})[(taks, kavram)] = v
+    net: dict[tuple, int] = {}                       # (A, B) -> A'nın B'den büyük çıktığı dönem − tersi
+    for degerler in donemler.values():
+        ogeler = list(degerler.items())
+        for i, (a, va) in enumerate(ogeler):
+            for b, vb in ogeler[i + 1:]:
+                if va > vb * 1.001 and va > 0:
+                    net[(a, b)] = net.get((a, b), 0) + 1
+                    net[(b, a)] = net.get((b, a), 0) - 1
+                elif vb > va * 1.001 and vb > 0:
+                    net[(b, a)] = net.get((b, a), 0) + 1
+                    net[(a, b)] = net.get((a, b), 0) - 1
+
+    def sec(kavramlar):
+        adaylar = [k for k in kavramlar if k not in GELIR_SON_CARE] or list(kavramlar)
+
+        def puan(a):
+            p = sum((net.get((a, b), 0) > 0) - (net.get((a, b), 0) < 0) for b in adaylar if b != a)
+            return (-p, sira.get(a, 99))
+        return min(adaylar, key=puan)
+    return sec
+
+
 def _aylar(bas: date, bit: date) -> list[str]:
     sonuc, y, a = [], bas.year, bas.month
     while (y, a) <= (bit.year, bit.month):
@@ -179,6 +236,25 @@ def _kur(kurlar: dict[str, float], bas: str, bit: str) -> float | None:
     if not degerler or len(degerler) < 0.75 * len(aylar):
         return None
     return sum(degerler) / len(degerler)
+
+
+def _gelir_oncelik(satirlar: list[dict], facts: dict, meta: dict) -> None:
+    """Gelir satırlarının önceliğini döneme göre yeniden verir: `gelir_secici`nin o dönem için seçtiği kavram 0,
+    diğerleri varsayılan sıralarıyla 1+. Seriler her dönemde en düşük öncelikli kavramı aldığı için seçim böyle
+    uygulanır."""
+    gelir = [r for r in satirlar if r["metrik"] == "gelir"]
+    if not gelir:
+        return
+    sec = gelir_secici(facts)
+    taks = {k: t for t, k in KAVRAMLAR["gelir"][1]}
+    donem: dict[tuple, set] = {}
+    for r in gelir:
+        donem.setdefault((r["baslangic"], r["bitis"]), set()).add((taks.get(r["kavram"], ""), r["kavram"]))
+    secilen = {d: sec(sorted(k))[1] for d, k in donem.items()}
+    for r in gelir:
+        r["oncelik"] = 0 if r["kavram"] == secilen[(r["baslangic"], r["bitis"])] else r["oncelik"] + 1
+    son = max(donem, key=lambda d: d[1])
+    meta["gelir_kavrami"] = secilen[son]
 
 
 def facts_cikar(cf: dict, kur: dict | None = None, adr: float | None = None) -> tuple[list[dict], list[dict], dict]:
@@ -240,6 +316,7 @@ def facts_cikar(cf: dict, kur: dict | None = None, adr: float | None = None) -> 
                         "frame": f.get("frame") or "",
                         **({"_usd": True} if dolar else {}),
                     })
+    _gelir_oncelik(satirlar, facts, meta)
     if not kabul:
         satirlar = []
     elif kurlar:
