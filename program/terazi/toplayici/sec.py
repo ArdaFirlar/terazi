@@ -49,6 +49,28 @@ def meta_oku(cik: int) -> dict:
         return {}
 
 
+def beyan_haritasi(s: Store, cik: int | None = None) -> dict[int, list[dict]]:
+    """{cik: [{accn, form, filed}]} finansal beyanlar (companyfacts'te eksik olanları tamamlamak için)."""
+    from .xbrl_ek import FINANSAL
+    soru = ",".join("?" * len(FINANSAL))
+    ek, arg = ("AND cik=?", [cik]) if cik is not None else ("", [])
+    h: dict[int, list[dict]] = {}
+    for r in s.sorgu(f"SELECT cik, accn, form, filed FROM beyan WHERE form IN ({soru}) {ek}", [*FINANSAL, *arg]):
+        h.setdefault(r["cik"], []).append({"accn": r["accn"], "form": r["form"], "filed": r["filed"]})
+    return h
+
+
+def _tamamla(cik: int, cf: dict, beyanlar: dict[int, list[dict]]) -> dict:
+    from . import xbrl_ek
+    try:
+        cf, n = xbrl_ek.tamamla(cik, cf, beyanlar.get(cik, []))
+        if n:
+            log.info("companyfacts'te eksik %d beyan XBRL örneğinden eklendi (CIK %s)", n, cik)
+    except Exception:
+        log.exception("XBRL tamamlama başarısız (CIK %s)", cik)
+    return cf
+
+
 def donusum(s: Store) -> tuple[dict, dict[int, float]]:
     """(kur tablosu, ADR oranları) — yabancı ihraççıların verisini dolara ve ADS'ye çevirmek için."""
     from .piyasa import kur_tablosu
@@ -167,13 +189,14 @@ def facts_isle(s: Store, cikler: set[int], ilerleme=None) -> list[int]:
     zyol = ayar.alt("sec", "ham", "facts.zip")
     islenen = []
     kur, adr = donusum(s)
+    beyanlar = beyan_haritasi(s)
     with zipfile.ZipFile(zyol) as z:
         adlar = {int(m.group(1)): ad for ad in z.namelist()
                  if (m := re.fullmatch(r"CIK(\d{10})\.json", ad))}
         hedef = [c for c in cikler if c in adlar]
         for i, cik in enumerate(hedef):
             try:
-                cf = json.loads(z.read(adlar[cik]))
+                cf = _tamamla(cik, json.loads(z.read(adlar[cik])), beyanlar)
                 _facts_kaydet(cik, cf, kur, adr.get(cik))
                 islenen.append(cik)
             except Exception as e:
@@ -227,6 +250,7 @@ def facts_api(s: Store, cik: int, kur: dict | None = None, adr: float | None = N
         if e.kod != 404:
             raise
         return False
+    cf = _tamamla(cik, cf, beyan_haritasi(s, cik))
     _facts_kaydet(cik, cf, kur, adr)
     s.calistir("UPDATE sirket SET facts_tarihi=? WHERE cik=?", (date.today().isoformat(), cik))
     return True
@@ -237,6 +261,7 @@ def sirket_guncelle(s: Store, cik: int) -> None:
     try:
         kur, adr = donusum(s)
         cf = ag.json_al(FACTS_URL.format(cik=cik))
+        cf = _tamamla(cik, cf, beyan_haritasi(s, cik))
         _facts_kaydet(cik, cf, kur, adr.get(cik))
         s.calistir("UPDATE sirket SET facts_tarihi=? WHERE cik=?", (date.today().isoformat(), cik))
     except ag.AgHatasi as e:

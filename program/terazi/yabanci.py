@@ -16,7 +16,7 @@ _SAYI_KELIME = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, 
                 "a hundred": 100, "one hundred": 100, "two hundred": 200}
 _KESIR = {"half": 2, "third": 3, "fourth": 4, "quarter": 4, "fifth": 5, "tenth": 10, "twentieth": 20, "hundredth": 100}
 _NUM = r"(\d+(?:\.\d+)?|" + "|".join(sorted(_SAYI_KELIME, key=len, reverse=True)) + r")"
-_HISSE = r"(?:of\s+(?:our|its|the)\s+)?(?:\(\d+\)\s*)?(?:class\s+[a-z]\s+|series\s+[a-z]\s+)?(?:ordinary|common|equity|registered|shares? of (?:our )?common)?\s*(?:shares?|stock)"
+_HISSE = r"(?:of\s+(?:our|its|the)\s+)?(?:\(\d+\)\s*)?(?:class\s+[a-z]\s+|series\s+[a-z]\s+|[a-z]\s+(?=shares?\b))?(?:ordinary|common|equity|registered|preferred|preference|non-voting|shares? of (?:our )?common)?\s*(?:shares?|stock)"
 _ADS = r"(?:american\s+deposit[ao]ry\s+(?:shares?|receipts?)|adss?|adrs?)"
 
 

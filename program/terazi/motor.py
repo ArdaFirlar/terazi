@@ -25,7 +25,8 @@ log = logging.getLogger("terazi.motor")
 # Finansal veri işleme sürümü: kavram listesi ya da çeviri kuralları değişince artar; program açılınca bir kez
 # kurlar (FRED) → yabancı ADR oranları → tüm şirketlerin finansalları (ZIP'ten) → yeniden değerleme çalışır.
 # 2: yatırım harcaması etiketleri, IFRS kavramları, yabancı para birimi çevirisi, ADR oranı (karar 79-84).
-FACTS_SURUMU = 2
+# 3: companyfacts'te eksik beyanlar XBRL örneğinden; USD'ye geçen şirketler; ADR deseni genişledi (karar 94-96).
+FACTS_SURUMU = 3
 
 KURULUM_ADIMLARI = [
     ("sec_tickers", "SEC ticker listesi"),

@@ -197,7 +197,9 @@ def facts_cikar(cf: dict, kur: dict | None = None, adr: float | None = None) -> 
     if pb == "USD":
         kabul = {"USD": "para", "USD/shares": "hbk", "shares": "hisse"}
     elif kurlar:
-        kabul = {pb: "para", f"{pb}/shares": "hbk", "shares": "hisse"}
+        # USD satırları da alınır ama yalnızca yerel para biriminde karşılığı olmayan dönemler için kalır:
+        # raporlama para birimini dolara çeviren şirketler (Diageo 2024'te GBP→USD, argenx EUR→USD).
+        kabul = {pb: "para", f"{pb}/shares": "hbk", "shares": "hisse", "USD": "para$", "USD/shares": "hbk$"}
     else:
         kabul = {}                                   # para birimi çevrilemiyor: şirket değerlenmez
     for metrik, (tur, liste) in KAVRAMLAR.items():
@@ -209,6 +211,8 @@ def facts_cikar(cf: dict, kur: dict | None = None, adr: float | None = None) -> 
                 cins = kabul.get(birim)
                 if not cins:
                     continue
+                dolar = cins.endswith("$")
+                cins = cins.rstrip("$")
                 for f in kayitlar:
                     if f.get("form") not in FORMLAR:
                         continue
@@ -216,7 +220,7 @@ def facts_cikar(cf: dict, kur: dict | None = None, adr: float | None = None) -> 
                     if v is None:
                         continue
                     v = float(v)
-                    if cins != "hisse" and kurlar:
+                    if cins != "hisse" and kurlar and not dolar:
                         oran = _kur(kurlar, f.get("start") or "", f.get("end") or "")
                         if oran is None:
                             meta["kur_eksik"] += 1
@@ -234,9 +238,16 @@ def facts_cikar(cf: dict, kur: dict | None = None, adr: float | None = None) -> 
                         "deger": v, "fy": f.get("fy") or 0, "fp": f.get("fp") or "",
                         "form": f.get("form") or "", "beyan": f.get("filed") or "", "accn": f.get("accn") or "",
                         "frame": f.get("frame") or "",
+                        **({"_usd": True} if dolar else {}),
                     })
     if not kabul:
         satirlar = []
+    elif kurlar:
+        yerel = {(r["metrik"], r["baslangic"], r["bitis"]) for r in satirlar if not r.get("_usd")}
+        satirlar = [r for r in satirlar if not r.get("_usd") or (r["metrik"], r["baslangic"], r["bitis"]) not in yerel]
+        meta["dolar_donem"] = sum(1 for r in satirlar if r.get("_usd"))
+        for r in satirlar:
+            r.pop("_usd", None)
     denetci = []
     k = facts.get(DENETCI_KAVRAMI[0], {}).get(DENETCI_KAVRAMI[1])
     if k:
