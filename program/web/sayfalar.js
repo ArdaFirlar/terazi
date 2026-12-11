@@ -7,8 +7,8 @@
     ['HARİTA BÖLGESİ', 'bolge', ['Alım', 'Spekülatif', 'Güvenli', 'Kaçın']],
     ['DEĞERLEME TÜRÜ', 'tur', ['Normal', 'Banka/sigorta', 'REIT', 'Emtia', 'Spekülatif']],
     ['KIRMIZI BAYRAK', 'bayrak', ['Gizle', 'Sadece bayraklılar']],
-    ['MOAT', 'moat', ['Geniş', 'Dar', 'Yok'], 'Aşama 2: yerel model okuyunca'],
-    ['YÖNETİM KARNESİ', 'karne', ['İyi (≥%70)', 'Orta', 'Zayıf'], 'Aşama 2: söz tutma karnesi'],
+    ['MOAT', 'moat', ['Geniş', 'Dar', 'Yok']],
+    ['YÖNETİM KARNESİ', 'karne', ['İyi (≥%70)', 'Orta', 'Zayıf']],
     ['INSIDER (12 AY)', 'ins', ['Net alım', 'Net satış']],
     ['TEMETTÜ', 'dt', ['Temettü ya da geri alım']],
     ['GÜNCELLİK', 'guncel', ['Son 30 günde bilanço', 'Yeni fırsat (7 gün)', 'Rapor var']],
@@ -28,7 +28,9 @@
           case 'bayrak': ok = s === 'Gizle' ? !n.k : n.k > 0; break;
           case 'ins': ok = s === 'Net alım' ? n.ins > 0 : n.ins < 0; break;
           case 'dt': ok = !!n.dt; break;
-          case 'guncel': ok = s === 'Son 30 günde bilanço' ? !!n.b30 : s === 'Yeni fırsat (7 gün)' ? !!n.f7 : false; break;
+          case 'guncel': ok = s === 'Son 30 günde bilanço' ? !!n.b30 : s === 'Yeni fırsat (7 gün)' ? !!n.f7 : !!n.r; break;
+          case 'moat': ok = n.mo === ({ 'Geniş': 'genis', 'Dar': 'dar', 'Yok': 'yok' })[s]; break;
+          case 'karne': ok = n.kr === ({ 'İyi (≥%70)': 'iyi', 'Orta': 'orta', 'Zayıf': 'zayif' })[s]; break;
           case 'liste': ok = s === 'Portföyüm' ? !!n.pf : !!n.iz_l; break;
           default: ok = true;
         }
@@ -87,7 +89,7 @@
         ${kayitli.length ? `<div class="tam" style="grid-column:1/-1"><div class="fb">KAYITLI FİLTRELER</div><div class="fs">${kayitli.map(k => `<button type="button" data-kayitli='${B.esc(JSON.stringify(k.secimler))}'>${B.esc(k.ad)}</button>`).join('')}</div></div>` : ''}
         ${GRUPLAR().map(([baslik, kod, sec, kapali]) => `<div><div class="fb">${baslik}</div><div class="fs">
           ${sec.map(s => {
-            const dis = kapali || s === 'Rapor var' || (s === 'Yetkinlik alanım' && !durum.yetkinlik.length && V.yerelMi);
+            const dis = kapali || (s === 'Yetkinlik alanım' && !durum.yetkinlik.length && V.yerelMi);
             const on = durum.sel[kod] && durum.sel[kod].has(s);
             return `<button type="button" class="${on ? 'sec' : ''}" data-kod="${kod}" data-s="${B.esc(s)}" ${dis ? `disabled title="${B.esc(kapali || (s === 'Rapor var' ? 'Aşama 2: tanıtım notları' : 'Ayarlar\'dan yetkinlik alanını seçin'))}"` : ''}>${B.esc(s)}</button>`;
           }).join('')}</div></div>`).join('')}
@@ -131,7 +133,7 @@
     let pf = null;
     if (V.yerelMi) pf = await V.portfoy().catch(() => null);
     const bugun = new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
-    const alim = top.filter(x => x.x > 0 && x.y > 0).length;
+    const alim = d.alim_bolgesi != null ? d.alim_bolgesi : top.filter(x => x.x > 0 && x.y > 0).length;
     const kpi = V.yerelMi ? `
       <div class="kart"><div class="e">Portföy (USD)</div><div class="d num">${pf && pf.toplam_usd ? B.dolar(pf.toplam_usd, 0) : '$—'}</div>
         <div class="a num ${pf && pf.maliyet_usd ? B.renk(pf.toplam_usd - pf.maliyet_usd) : ''}">${pf && pf.maliyet_usd ? (pf.toplam_usd >= pf.maliyet_usd ? '▲ ' : '▼ ') + B.yuzde(pf.toplam_usd / pf.maliyet_usd - 1, 1) + ' maliyete göre' : 'işlem ekleyin'}</div></div>
@@ -263,7 +265,45 @@
     fiyat_gunluk: 'Günlük fiyat kontrolü', fiyat_gecmis: '2 yıllık fiyat geçmişi', degerle_hepsi: 'Tüm şirketleri değerle',
     degerle: 'Tek şirket değerleme', bildirim_uret: 'Bildirimler', insider_toplu: 'Form 4 toplu', fsnds_hepsi: 'Segment dönemlerini planla',
     fsnds_donem: 'Segment verisi (dönem)', site_yayinla: 'GitHub Pages yayını', kod_yayinla: 'Kod yayını', logo_hepsi: 'Logolar', temizle: 'Temizlik',
+    ai_olcum: 'Model hız ölçümü', ai_sirket: 'AI: şirket okuma', ai_not: 'AI: tanıtım notu', ai_haber: 'AI: haberler', ai_sebep: 'AI: sebebini araştır',
+    ai_sohbet: 'AI: sohbet', ai_test: 'Model test seti', ai_ilk_okuma_planla: 'İlk okumayı planla', ai_haber_planla: 'Haber taraması planı',
   };
+
+  const FORM_AD = { '10-K': 'yıllık rapor', '10-Q': 'çeyrek raporu', '8-K': 'sonuç bülteni', '10-KT': 'geçiş raporu', '20-F': 'yıllık rapor (20-F)', '40-F': 'yıllık rapor (40-F)', '6-K': 'sonuç bülteni (6-K)' };
+  function sure(saat) {
+    if (saat == null) return '—';
+    if (saat < 1) return Math.max(1, Math.round(saat * 60)) + ' dk';
+    if (saat < 48) return B.sayi(saat, saat < 10 ? 1 : 0) + ' saat';
+    return B.sayi(saat / 24, 0) + ' gün';
+  }
+  function ilkOkumaKarti(io, yerel) {
+    const y = io.yuzde || 0, su = io.su_an, o = io.olcum;
+    let on = null;
+    try { on = o && o.notlar ? JSON.parse(o.notlar) : null; } catch (e) {}
+    const bitis = io.kalan_saat != null ? new Date(Date.now() + io.kalan_saat * 3600e3) : null;
+    return `<section class="kart k3" aria-label="İlk geriye dönük okuma">
+      <div class="ust" style="align-items:baseline"><h2 class="h2" style="margin:0">İlk geriye dönük okuma</h2><span class="alt-yazi">Herkes 3 yıl · adaylar CEO dönemi (≤10 yıl) · önce adaylar, sonra piyasa değeri</span></div>
+      <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:14px;margin-top:18px"><span class="num" style="font-size:56px;letter-spacing:-.03em">%${B.sayi(y * 100, y < 0.1 ? 1 : 0)}</span>
+        <span class="num soluk" style="font-size:16px">${B.sayi(io.okundu || 0)} / ~${B.sayi((io.okundu || 0) + (io.kalan_belge || 0))} belge · ${B.sayi(io.biten_sirket || 0)} / ${B.sayi(io.toplam_sirket || 0)} şirket</span></div>
+      <div style="height:12px;border-radius:999px;background:var(--soft);margin-top:16px;overflow:hidden"><div style="height:12px;width:${(y * 100).toFixed(2)}%;background:var(--good)"></div></div>
+      <div class="kpi" style="margin-top:18px">
+        <div><div style="font-size:12px;color:var(--muted)">Hız</div><div class="num" style="font-size:20px;margin-top:4px">${io.belge_saat != null ? B.sayi(io.belge_saat, 1) + ' belge/saat' : '—'}</div><div class="soluk" style="font-size:12px">${io.sn_belge != null ? B.sayi(io.sn_belge, 0) + ' sn/belge · ' + B.sayi(io.token_sn || 0, 0) + ' token/sn' : B.esc(io.hiz_kaynagi || '')}</div></div>
+        <div><div style="font-size:12px;color:var(--muted)">Kalan (model açıkken)</div><div class="num" style="font-size:20px;margin-top:4px">${sure(io.kalan_saat)}</div><div class="soluk" style="font-size:12px">${bitis ? 'kesintisiz çalışırsa ' + bitis.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long' }) : B.esc(io.hiz_kaynagi || '')}</div></div>
+        <div><div style="font-size:12px;color:var(--muted)">Atlanan / hatalı</div><div class="num" style="font-size:20px;margin-top:4px">${B.sayi((io.belge || {}).atlandi || 0)} / ${B.sayi((io.belge || {}).hata || 0)}</div><div class="soluk" style="font-size:12px">MD&amp;A ayrı ekteyse belge atlanır</div></div>
+        ${on ? `<div><div style="font-size:12px;color:var(--muted)">Son hız ölçümü</div><div class="num" style="font-size:20px;margin-top:4px">${B.sayi(o.girdi_hizi || 0, 0)} / ${B.sayi(o.cikti_hizi || 0, 1)}</div><div class="soluk" style="font-size:12px">okuma / üretim token/sn · ${B.saat(o.tarih)}</div></div>` : ''}
+      </div>
+      ${su && su.ticker ? `<div style="margin-top:16px;padding:14px 16px;border-radius:14px;background:var(--soft);font-size:14px">Şu an okunuyor: <b>${B.esc(su.ticker)}</b> ${B.esc(su.ad || '')} · ${B.esc(su.form || '')} ${B.esc(FORM_AD[su.form] || '')} · ${B.esc(su.filed || '')}${su.ne === 'profil' ? ' · profil (Madde 1, 1A, 3)' : ''}</div>` : ''}
+      ${!io.planlandi ? `<div class="aciklama" style="margin-top:14px">İlk okuma henüz başlatılmadı.${yerel ? '' : ''}</div>` : ''}
+      ${yerel ? `<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px">
+        ${!io.planlandi ? '<button type="button" class="dugme ana" id="io-basla">İlk okumayı başlat</button>' : ''}
+        <button type="button" class="dugme" id="io-olcum">Hızı yeniden ölç</button>
+        <button type="button" class="dugme" id="io-test">Test setini çalıştır</button></div>` : ''}
+      ${io.test ? `<details style="margin-top:14px"><summary style="cursor:pointer;font-size:14px">Model test seti: <b class="${io.test.gecen === io.test.toplam ? 'iyi-r' : io.test.gecen / io.test.toplam >= 0.8 ? '' : 'kotu-r'}">${io.test.gecen}/${io.test.toplam}</b> kontrol geçti <span class="soluk">· ${B.saat(io.test.zaman)}</span></summary>
+        ${(io.test.testler || []).map(t => `<div style="padding:10px 0;border-top:1px solid var(--line);font-size:13px"><b>${B.esc(t.ad)}</b> <span class="soluk">${t.sure} sn</span>${t.hata ? ` <span class="kotu-r">${B.esc(t.hata)}</span>` : ''}
+          ${(t.kontroller || []).map(k => `<div class="${k.gecti ? 'iyi-r' : 'kotu-r'}" style="margin-top:4px">${k.gecti ? '✓' : '✗'} ${B.esc(k.ad)}</div>`).join('')}</div>`).join('')}</details>` : ''}
+      ${!io.model_acik ? '<div class="not izlenmeli" style="margin-top:14px">Model kapalı: AI işleri kuyrukta bekliyor.</div>' : ''}
+    </section>`;
+  }
 
   async function isler(el) {
     const v = await V.isler();
@@ -277,13 +317,7 @@
           <button type="button" class="dugme" id="fiyat-d">Şimdi fiyat kontrolü</button>
           <button type="button" class="dugme" id="yayin-d">Siteyi yayınla</button></div>` : ''}
       </header>
-      <section class="kart k3" aria-label="İlk geriye dönük okuma">
-        <div class="ust" style="align-items:baseline"><h2 class="h2" style="margin:0">İlk geriye dönük okuma</h2><span class="alt-yazi">Herkes 3 yıl · adaylar CEO dönemi (≤10 yıl)</span></div>
-        <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:14px;margin-top:18px"><span class="num" style="font-size:56px;letter-spacing:-.03em">%0</span>
-          <span class="num soluk" style="font-size:16px">Aşama 2'de başlayacak</span></div>
-        <div style="height:12px;border-radius:999px;background:var(--soft);margin-top:16px"></div>
-        <div class="aciklama" style="margin-top:14px">Yerel model (Qwen4-35B-A3B) Aşama 2'de devreye girince yönetim metinleri okunacak; ilerleme, hız ve tahmini bitiş burada görünecek.</div>
-      </section>
+      ${ilkOkumaKarti(v.ilk_okuma || {}, yerel)}
       <div class="satir">
         <section class="kart k3" style="flex:1 1 420px" aria-label="Şu an"><h2 class="h2">Şu an</h2>
           ${(v.calisan || []).length ? v.calisan.map(c => `<div style="padding:16px;border-radius:14px;background:var(--soft)">
@@ -325,6 +359,9 @@
       el.querySelector('#fiyat-d').addEventListener('click', async () => { await V.isEkle('fiyat_gunluk', 'Günlük fiyat kontrolü'); B.toast('Kuyruğa eklendi'); isler(el); });
       el.querySelector('#yayin-d').addEventListener('click', async () => { await V.isEkle('site_yayinla', 'Siteyi yayınla'); B.toast('Kuyruğa eklendi'); isler(el); });
       el.querySelectorAll('[data-one]').forEach(b => b.addEventListener('click', async () => { await V.oneAl(b.dataset.one); isler(el); }));
+      const iob = el.querySelector('#io-basla'); if (iob) iob.addEventListener('click', async () => { await V.ilkOkumaBaslat(); B.toast('İlk okuma sıraya konuyor'); isler(el); });
+      const iot = el.querySelector('#io-test'); if (iot) iot.addEventListener('click', async () => { await V.testSeti(); B.toast('Test seti kuyruğa eklendi (öncelikli, ~10 dk)'); isler(el); });
+      const ioo = el.querySelector('#io-olcum'); if (ioo) ioo.addEventListener('click', async () => { await V.olcum(); B.toast('Hız ölçümü kuyruğa eklendi (öncelikli)'); isler(el); });
     }
     return { yenile: () => isler(el), aralik: 5000 };
   }
@@ -333,7 +370,7 @@
   const ETIKET = {
     esikler: ['Bildirim eşikleri', { guvenlik_min: 'En az güvenlik skoru (fırsat)', iskonto_min: 'En az iskonto (0,30 = %30)', haftalik_dusus: 'Haftalık düşüş uyarısı (0,15 = %15)', tehlike_guvenlik: 'Portföy tehlike eşiği (güvenlik)' }],
     filtre: ['Tarama filtresi (OTC ve penny)', { min_fiyat: 'En düşük fiyat ($)', min_piyasa_degeri: 'En düşük piyasa değeri ($)', borsalar: 'Borsalar (virgülle)' }],
-    degerleme: ['Değerleme varsayımları', { hedef_reel_getiri: 'Hedef reel getiri', enflasyon_kaynagi: 'Enflasyon kaynağı (m2 / elle)', enflasyon_elle: 'Elle enflasyon', ufuk_yil: 'Ufuk (yıl)', dcf_yil: 'DCF süresi (yıl)', normal_fcf_yil: 'Normalleştirme (yıl)', buyume_taban: 'Büyüme tabanı', buyume_tavan: 'Büyüme tavanı', terminal_buyume_tavan: 'Terminal büyüme tavanı', kotu_carpan: 'Kötü senaryo büyüme çarpanı', kotu_eksi: 'Kötü senaryo büyüme eksi', iyi_carpan: 'İyi senaryo büyüme çarpanı', carpan_agirligi: 'Baz değerde çarpanların payı (0–1)' }],
+    degerleme: ['Değerleme varsayımları', { hedef_reel_getiri: 'Hedef reel getiri', enflasyon_kaynagi: 'Enflasyon kaynağı (m2 / elle)', enflasyon_elle: 'Elle enflasyon', enflasyon_yil: 'M2 − reel büyüme penceresi (yıl)', ufuk_yil: 'Ufuk (yıl)', dcf_yil: 'DCF süresi (yıl)', normal_fcf_yil: 'Normalleştirme (yıl)', buyume_taban: 'Büyüme tabanı', buyume_tavan: 'Büyüme tavanı', terminal_buyume_tavan: 'Terminal büyüme tavanı', kotu_carpan: 'Kötü senaryo büyüme çarpanı', kotu_eksi: 'Kötü senaryo büyüme eksi', iyi_carpan: 'İyi senaryo büyüme çarpanı', carpan_agirligi: 'Baz değerde çarpanların payı (0–1)' }],
     agirliklar: ['Güvenlik skoru ağırlıkları', { saglamlik: 'Finansal sağlamlık', kar_kalitesi: 'Kâr kalitesi', istikrar: 'İstikrar', yonetim: 'Yönetim', belirsizlik: 'Belirsizlik', piyasa: 'Piyasa' }],
     zamanlama: ['Zamanlama', { fiyat_saati: 'Günlük fiyat kontrolü saati (TR)', sec_kontrol_dk: 'SEC beyan kontrolü aralığı (dk)' }],
     bildirim: ['Bildirimler', { acik: 'Windows bildirimleri açık', model_hatirlatma_saat: 'Model kapalı hatırlatması (saat, 0 = kapalı)' }],
@@ -417,14 +454,59 @@
       <div class="kart aciklama">Piyasa geneli ucuzluk/pahalılık göstergesi (ör. Shiller CAPE) ve Fed karnesi sonraki aşamalarda eklenecek.</div></div>`;
   }
 
+  // ------------------------------------------------------------------ Raporlar (tanıtım notları)
+  async function raporlar(el) {
+    const l = await V.raporlar().catch(() => []);
+    el.innerHTML = `<div class="sayfa dar"><div><h1 class="baslik">Raporlar</h1><div class="alt-yazi" style="margin-top:4px">Yerel modelin yazdığı şirket tanıtım notları${V.yerelMi ? ' · yeni not için şirket sayfasında "Tamamını oku"' : ''}</div></div>
+      <div class="kart">${l.length ? l.map(r => `<a href="#/rapor/${B.esc(r.t)}" style="display:grid;grid-template-columns:90px 1fr auto;gap:14px;padding:14px 6px;border-bottom:1px solid var(--line);color:var(--text);align-items:baseline">
+        <b class="num">${B.esc(r.t)}</b><span>${B.esc(r.a || '')} <span class="soluk">· ${B.esc(r.s || '')}</span></span><span class="soluk num" style="font-size:12px">${B.sayi(r.kelime)} kelime · ${B.tarih((r.tarih || '').slice(0, 10))}</span></a>`).join('')
+        : '<div class="not izlenmeli">Henüz tanıtım notu yok. Şirket sayfasında "Tamamını oku" → "Tanıtım notunu yaz" ile yerel modele yazdırılır.</div>'}</div>
+      <div class="kart aciklama">Haftalık özet rapor sonraki adımda eklenecek.</div></div>`;
+  }
+
+  // ------------------------------------------------------------------ Sohbet (yalnızca yerel)
+  async function sohbet(el, t) {
+    if (!V.yerelMi) { el.innerHTML = '<div class="sayfa dar"><h1 class="baslik">Sohbet</h1><div class="kart"><div class="not izlenmeli">Sohbet yalnızca şirket PC\'sindeki yerel arayüzde çalışır (yerel model).</div></div></div>'; return; }
+    let oturum = null;
+    try { oturum = sessionStorage.getItem('terazi_sohbet'); } catch (e) {}
+    let ticker = (t || '').toUpperCase();
+    el.innerHTML = `<div class="sayfa dar"><div><h1 class="baslik">Sohbet</h1><div class="alt-yazi" style="margin-top:4px">Yerel model (Qwen4-35B-A3B) · şirket seçersen onun verileriyle konuşur · araç erişimi yok</div></div>
+      <div class="kart" style="display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><label class="soluk" style="font-size:13px">Şirket</label><input id="s-t" class="girdi" style="max-width:120px" placeholder="ör. AAPL" value="${B.esc(ticker)}">
+          <button type="button" class="dugme kucuk" id="s-yeni">Yeni sohbet</button><span class="soluk" id="s-durum" style="font-size:12px"></span></div>
+        <div id="s-akis" style="display:flex;flex-direction:column;gap:12px;min-height:240px"></div>
+        <form id="s-form" style="display:flex;gap:10px"><textarea id="s-m" class="girdi" rows="2" style="flex:1" placeholder="Sorunu yaz… (Enter gönderir, Shift+Enter yeni satır)"></textarea><button class="dugme ana" type="submit">Gönder</button></form>
+      </div></div>`;
+    const akis = el.querySelector('#s-akis'), durumEl = el.querySelector('#s-durum');
+    async function ciz() {
+      if (!oturum) { akis.innerHTML = '<div class="soluk" style="font-size:14px">Model yönetimin söylediklerine ve haberlere şüpheyle bakar, gerekirse itiraz eder. Değerleme rakamlarını üretmez.</div>'; durumEl.textContent = ''; return false; }
+      const v = await V.sohbet(oturum).catch(() => null); if (!v) return false;
+      akis.innerHTML = v.mesajlar.map(m => `<div style="align-self:${m.rol === 'model' ? 'flex-start' : 'flex-end'};max-width:85%;padding:12px 14px;border-radius:14px;background:${m.rol === 'model' ? 'var(--soft)' : 'var(--accent)'};color:${m.rol === 'model' ? 'var(--text)' : '#fff'};white-space:pre-wrap;font-size:14px;line-height:1.55">${B.esc(m.metin)}</div>`).join('');
+      durumEl.textContent = v.bekliyor ? (v.model_acik ? 'Model yazıyor…' : 'Model kapalı: yanıt kuyrukta bekliyor') : '';
+      return v.bekliyor;
+    }
+    el.querySelector('#s-yeni').addEventListener('click', () => { oturum = null; try { sessionStorage.removeItem('terazi_sohbet'); } catch (e) {} ciz(); });
+    const m = el.querySelector('#s-m');
+    m.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); el.querySelector('#s-form').requestSubmit(); } });
+    el.querySelector('#s-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const metin = m.value.trim(); if (!metin) return;
+      ticker = el.querySelector('#s-t').value.trim().toUpperCase();
+      const r = await V.sohbetGonder(metin, oturum, ticker || null);
+      oturum = r.oturum; try { sessionStorage.setItem('terazi_sohbet', oturum); } catch (e2) {}
+      m.value = ''; ciz();
+    });
+    await ciz();
+    return { yenile: ciz, aralik: 4000 };
+  }
+
   function yerTutucu(baslik, metin) {
     return (el) => { el.innerHTML = `<div class="sayfa dar"><h1 class="baslik">${baslik}</h1><div class="kart"><div class="not izlenmeli">${metin}</div></div></div>`; };
   }
 
   window.Sayfalar = {
     pano, harita, firsatlar, portfoy, isler, ayarlar, makro, temaSecici,
-    raporlar: yerTutucu('Raporlar', 'Haftalık özet rapor ve şirket raporları Aşama 2\'de yerel modelle yazılacak.'),
+    raporlar, sohbet,
     karne: yerTutucu('Karne', 'Sinyal karnesi en erken 1 yılda çıkar; ölçüm her gün kaydediliyor (Aşama 4\'te raporlanacak).'),
-    sohbet: yerTutucu('Sohbet', 'Yerel modelle sohbet Aşama 2\'de açılacak.'),
   };
 })();

@@ -37,6 +37,28 @@ def denetci_yolu(cik: int) -> Path:
     return ayar.alt("sec", "facts", f"{cik}_denetci.json")
 
 
+def meta_yolu(cik: int) -> Path:
+    return ayar.alt("sec", "facts", f"{cik}_meta.json")
+
+
+def meta_oku(cik: int) -> dict:
+    p = meta_yolu(cik)
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def donusum(s: Store) -> tuple[dict, dict[int, float]]:
+    """(kur tablosu, ADR oranları) — yabancı ihraççıların verisini dolara ve ADS'ye çevirmek için."""
+    from .piyasa import kur_tablosu
+    try:
+        adr = {r["cik"]: r["adr_orani"] for r in s.sorgu("SELECT cik, adr_orani FROM yabanci WHERE adr_orani > 0")}
+    except Exception:
+        adr = {}
+    return kur_tablosu(s), adr
+
+
 # ---------------------------------------------------------------------------
 def ticker_listesi_guncelle(s: Store) -> int:
     """company_tickers_exchange.json → sirket tablosu (CIK başına birincil ticker)."""
@@ -144,6 +166,7 @@ def facts_isle(s: Store, cikler: set[int], ilerleme=None) -> list[int]:
     """companyfacts.zip → her şirket için Parquet (point-in-time uzun biçim)."""
     zyol = ayar.alt("sec", "ham", "facts.zip")
     islenen = []
+    kur, adr = donusum(s)
     with zipfile.ZipFile(zyol) as z:
         adlar = {int(m.group(1)): ad for ad in z.namelist()
                  if (m := re.fullmatch(r"CIK(\d{10})\.json", ad))}
@@ -151,7 +174,7 @@ def facts_isle(s: Store, cikler: set[int], ilerleme=None) -> list[int]:
         for i, cik in enumerate(hedef):
             try:
                 cf = json.loads(z.read(adlar[cik]))
-                _facts_kaydet(cik, cf)
+                _facts_kaydet(cik, cf, kur, adr.get(cik))
                 islenen.append(cik)
             except Exception as e:
                 log.warning("facts işlenemedi %s: %s", cik, e)
@@ -162,17 +185,59 @@ def facts_isle(s: Store, cikler: set[int], ilerleme=None) -> list[int]:
     return islenen
 
 
-def _facts_kaydet(cik: int, cf: dict) -> None:
-    satirlar, denetci = metrik.facts_cikar(cf)
+def _facts_kaydet(cik: int, cf: dict, kur: dict | None = None, adr: float | None = None) -> None:
+    satirlar, denetci, meta = metrik.facts_cikar(cf, kur, adr)
     metrik.parquet_yaz(satirlar, facts_yolu(cik))
     denetci_yolu(cik).write_text(json.dumps(denetci, ensure_ascii=False), encoding="utf-8")
+    meta_yolu(cik).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+
+def facts_yeniden(s: Store, cikler: set[int], ilerleme=None) -> tuple[int, int]:
+    """Kavram listesi ya da çeviri kuralları değişince tüm şirketlerin Parquet'ini yeniden üretir: indirilmiş
+    companyfacts.zip'ten; ZIP'ten sonra yeni finansal beyan vermiş olanlar API'den (ZIP onlar için eski).
+    (ZIP'ten işlenen, API'den işlenen)"""
+    zyol = ayar.alt("sec", "ham", "facts.zip")
+    if not zyol.exists():
+        raise FileNotFoundError("companyfacts.zip yok; önce toplu indirme çalışmalı")
+    zip_gun = (date.fromtimestamp(zyol.stat().st_mtime) - timedelta(days=1)).isoformat()
+    soru = ",".join("?" * len(FINANSAL_FORMLAR))
+    yeni = {r["cik"] for r in s.sorgu(f"SELECT DISTINCT cik FROM beyan WHERE filed >= ? AND form IN ({soru})",
+                                      [zip_gun, *FINANSAL_FORMLAR])} & cikler
+    n_zip = len(facts_isle(s, cikler - yeni, (lambda o, m: ilerleme(o * 0.85, m)) if ilerleme else None))
+    kur, adr = donusum(s)
+    n_api = 0
+    for i, cik in enumerate(sorted(yeni)):
+        try:
+            n_api += facts_api(s, cik, kur, adr.get(cik))
+        except ag.AgHatasi as e:
+            log.warning("companyfacts alınamadı %s: %s", cik, e)
+        if ilerleme and i % 20 == 0:
+            ilerleme(0.85 + 0.15 * i / max(1, len(yeni)), f"API'den {i}/{len(yeni)}")
+    return n_zip, n_api
+
+
+def facts_api(s: Store, cik: int, kur: dict | None = None, adr: float | None = None) -> bool:
+    """Tek şirketin companyfacts'ini API'den çekip işler (404: XBRL'i yok)."""
+    if kur is None:
+        kur, adr_tum = donusum(s)
+        adr = adr_tum.get(cik)
+    try:
+        cf = ag.json_al(FACTS_URL.format(cik=cik))
+    except ag.AgHatasi as e:
+        if e.kod != 404:
+            raise
+        return False
+    _facts_kaydet(cik, cf, kur, adr)
+    s.calistir("UPDATE sirket SET facts_tarihi=? WHERE cik=?", (date.today().isoformat(), cik))
+    return True
 
 
 def sirket_guncelle(s: Store, cik: int) -> None:
     """Tek şirket: companyfacts + submissions API'den yeniden çekilir (yeni beyan geldiğinde)."""
     try:
+        kur, adr = donusum(s)
         cf = ag.json_al(FACTS_URL.format(cik=cik))
-        _facts_kaydet(cik, cf)
+        _facts_kaydet(cik, cf, kur, adr.get(cik))
         s.calistir("UPDATE sirket SET facts_tarihi=? WHERE cik=?", (date.today().isoformat(), cik))
     except ag.AgHatasi as e:
         if e.kod != 404:

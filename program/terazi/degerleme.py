@@ -25,19 +25,31 @@ def _yillik_harita(sr, m):
 
 
 def hisse_sayisi(sr: dict) -> float | None:
-    """Dolaşımdaki hisse: dei kapağı (yeni ise), yoksa son seyreltilmiş ağırlıklı ortalama."""
-    kapak = sr.get("dolasimdaki_hisse", {}).get("ceyreklik", [])
-    ort = sr.get("hisse_sayisi", {}).get("ceyreklik", []) or sr.get("hisse_sayisi", {}).get("yillik", [])
-    if kapak:
-        son = max(kapak, key=lambda p: p["bitis"])
-        if ort:
-            son_ort = max(ort, key=lambda p: p["bitis"])
-            if son_ort["bitis"] > son["bitis"] and (_gun_farki(son["bitis"], son_ort["bitis"]) > 200):
-                return son_ort["deger"]
-        return son["deger"]
-    if ort:
-        return max(ort, key=lambda p: p["bitis"])["deger"]
-    return None
+    """Dolaşımdaki hisse sayısı.
+
+    Adaylar: kapak sayfası (dei), seyreltilmiş ağırlıklı ortalama, net kâr / HBK.
+    18 aydan eski sayılar kullanılmaz. Çok sınıflı hisselerde (ör. Visa) kapak sayısı tek
+    sınıfı gösterebilir; net kâr / HBK ile %30'dan fazla ayrışırsa ima edilen sayı seçilir."""
+    from datetime import date as _d, timedelta as _td
+    sinir = (_d.today() - _td(days=548)).isoformat()
+
+    def son(m):
+        noktalar = sr.get(m, {}).get("ceyreklik", []) + sr.get(m, {}).get("yillik", [])
+        noktalar = [p for p in noktalar if p["bitis"] >= sinir and p["deger"] > 0]
+        return max(noktalar, key=lambda p: p["bitis"])["deger"] if noktalar else None
+    kapak, ort = son("dolasimdaki_hisse"), son("hisse_sayisi")
+    ima = None
+    net, hbk = metrik.ttm(sr, "net_kar"), metrik.ttm(sr, "hbk")
+    # HBK serisi eskiyse (ör. yalnızca 2010'a kadar etiketlenmiş) ima edilen sayı anlamsızdır
+    hbk_son = max((p["bitis"] for p in sr.get("hbk", {}).get("yillik", []) + sr.get("hbk", {}).get("ceyreklik", [])), default="")
+    if hbk_son < sinir:
+        hbk = None
+    if net and hbk and net > 0 and hbk > 0:
+        ima = net / hbk
+    secim = kapak or ort or ima
+    if secim and ima and abs(secim / ima - 1) > 0.30:
+        secim = ima
+    return secim
 
 
 def _gun_farki(a: str, b: str) -> int:

@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from . import ag, ayar, logo, veriler
 
@@ -151,7 +151,9 @@ def site_dosyalari(m, ilerleme=None) -> dict[str, bytes]:
     d[".nojekyll"] = b""
     hrt = veriler.harita(m, site=True)
     d["veri/harita.json"] = _js(hrt)
-    d["veri/durum.json"] = _js({**veriler.durum(m, site=True), "yayin_zamani": datetime.now().isoformat(timespec="minutes")})
+    d["veri/durum.json"] = _js({**veriler.durum(m, site=True), "yayin_zamani": datetime.now().isoformat(timespec="minutes"),
+                                "ilk_okuma": veriler.ilk_okuma(m)})
+    d["veri/raporlar.json"] = _js(veriler.raporlar(m))
     d["veri/firsatlar.json"] = _js(veriler.firsatlar(m, "firsat", 150, site=True))
     d["veri/tehlikeler.json"] = _js(veriler.firsatlar(m, "tehlike", 150, site=True))
     d["veri/bildirimler.json"] = _js(veriler.bildirimler(m, 3, site=True))
@@ -162,6 +164,7 @@ def site_dosyalari(m, ilerleme=None) -> dict[str, bytes]:
         "SELECT ticker FROM degerleme WHERE spekulatif=0 ORDER BY (x + y) DESC LIMIT ?", (n // 2,))]
     secim += [r["ticker"] for r in m.s.sorgu("SELECT ticker FROM degerleme ORDER BY piyasa_degeri DESC LIMIT ?", (n // 4,))]
     secim += [r["ticker"] for r in m.s.sorgu("SELECT ticker FROM degerleme ORDER BY (x + y) ASC LIMIT ?", (n // 4,))]
+    secim += [r["t"] for r in veriler.raporlar(m)]          # tanıtım notu olanlar sitede de okunabilsin
     secim = list(dict.fromkeys(secim))
     onbellek = ayar.klasor("site_onbellek")
     for i, t in enumerate(secim):
@@ -169,6 +172,8 @@ def site_dosyalari(m, ilerleme=None) -> dict[str, bytes]:
         srk = m.s.tek("SELECT facts_tarihi FROM sirket WHERE ticker=?", (t,))
         taze = yol.exists() and (datetime.now().timestamp() - yol.stat().st_mtime < 6 * 86400) \
             and srk and srk["facts_tarihi"] and srk["facts_tarihi"] <= date.fromtimestamp(yol.stat().st_mtime).isoformat()
+        if taze and _ai_degisti(m, t, yol.stat().st_mtime):
+            taze = False
         if not taze:
             try:
                 paket = {
@@ -178,6 +183,8 @@ def site_dosyalari(m, ilerleme=None) -> dict[str, bytes]:
                     "segment_yillik": veriler.segment(m, t, "yillik"),
                     "segment_ceyreklik": veriler.segment(m, t, "ceyreklik"),
                     "band": veriler.fiyat_deger_bandi(m, t),
+                    "ai": veriler.sirket_ai(m, t),
+                    "not": veriler.tanitim_notu(m, t),
                 }
                 yol.write_bytes(_js(paket))
             except Exception as e:
@@ -197,6 +204,20 @@ def site_dosyalari(m, ilerleme=None) -> dict[str, bytes]:
     return d
 
 
+def _ai_degisti(m, ticker: str, mtime: float) -> bool:
+    """Önbellekteki paketten sonra modelin bu şirket için yeni bir şey yazıp yazmadığı."""
+    try:
+        r = m.s.tek("SELECT MAX(u) u FROM (SELECT MAX(o.updated_at) u FROM ai_okuma o JOIN sirket s ON s.cik=o.cik WHERE s.ticker=? "
+                    "UNION ALL SELECT MAX(n.updated_at) FROM ai_not n WHERE n.ticker=? "
+                    "UNION ALL SELECT MAX(k.updated_at) FROM ai_karne k JOIN sirket s ON s.cik=k.cik WHERE s.ticker=?)",
+                    (ticker, ticker, ticker))
+    except Exception:
+        return False
+    if not r or not r["u"]:
+        return False
+    return r["u"] > datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def yayinla(m, ilerleme=None) -> str:
     a = m.ayarlar()["yayin"]
     if not a["acik"]:
@@ -204,21 +225,36 @@ def yayinla(m, ilerleme=None) -> str:
     gh = _github(m)
     if gh.bos_mu():
         gh.ilk_commit(a["kod_dali"])
-    if not m.durum_al("kod_yayinlandi"):
-        kod_yayinla(m, ilerleme)
+    kod_notu = ""
+    if kod_ozeti() != m.durum_al("kod_ozeti"):
+        kod_notu = "; " + kod_yayinla(m, ilerleme)    # kod değiştiyse main dalını da güncelle
     dosyalar = site_dosyalari(m, ilerleme)
     yuk, kalan = gh.gonder(a["site_dali"], dosyalar, f"Site güncellemesi {date.today().isoformat()}", True,
                            (lambda o, ms: ilerleme(0.5 + o * 0.5, ms)) if ilerleme else None)
-    try:
-        sonuc = gh.pages_ac(a["site_dali"])
-    except ag.AgHatasi as e:
-        sonuc = f"açılamadı (HTTP {e.kod}); GitHub > Settings > Pages > Branch: {a['site_dali']} seçin"
-        m.bildir("sistem", "GitHub Pages açılamadı", sonuc, tekrar_engel="pages_ac")
-    m.durum_yaz("son_yayin", datetime.now().isoformat(timespec="minutes"))
     kullanici = a["depo"].split("/")[0].lower()
     depo = a["depo"].split("/")[1]
-    m.durum_yaz("site_adresi", f"https://{kullanici}.github.io/{depo}/")
-    return f"{yuk} dosya yüklendi, {kalan} sonraki tura kaldı; Pages {sonuc}"
+    adres = f"https://{kullanici}.github.io/{depo}/"
+    sonuc = pages_durumu(gh, a["site_dali"], adres)
+    if sonuc.startswith("kapalı"):
+        m.bildir("sistem", "GitHub Pages kapalı görünüyor", sonuc, tekrar_engel="pages_ac")
+    m.durum_yaz("son_yayin", datetime.now().isoformat(timespec="minutes"))
+    m.durum_yaz("site_adresi", adres)
+    return f"{yuk} dosya yüklendi, {kalan} sonraki tura kaldı; site {sonuc}{kod_notu}"
+
+
+def pages_durumu(gh, dal: str, adres: str) -> str:
+    """Önce sitenin kendisine bakılır: yanıt veriyorsa Pages açıktır (token'ın Pages izni olmasa da).
+    Site yanıt vermiyorsa Pages API ile açmayı dener; izin yoksa (403) elle açma tarifi döner."""
+    try:
+        ag.metin_al(adres + "robots.txt")
+        return "yayında"
+    except ag.AgHatasi:
+        pass
+    try:
+        return "Pages " + gh.pages_ac(dal)
+    except ag.AgHatasi as e:
+        return (f"kapalı ya da henüz hazır değil (Pages API HTTP {e.kod}); gerekirse GitHub > Settings > Pages > "
+                f"Branch: {dal} seçin")
 
 
 KOD_HARIC = ("gizli", "veri", "python", "kurulum", "__pycache__", ".git")
@@ -260,4 +296,17 @@ def kod_yayinla(m, ilerleme=None) -> str:
     dosyalar = kod_dosyalari()
     yuk, kalan = gh.gonder(a["kod_dali"], dosyalar, f"Kod güncellemesi {date.today().isoformat()}", True, ilerleme)
     m.durum_yaz("kod_yayinlandi", datetime.now().isoformat(timespec="minutes"))
+    m.durum_yaz("kod_ozeti", _ozet(dosyalar))
     return f"kod: {yuk} dosya"
+
+
+def _ozet(dosyalar: dict[str, bytes]) -> str:
+    h = hashlib.sha1()
+    for yol in sorted(dosyalar):
+        h.update(yol.encode() + b"\0" + git_sha(dosyalar[yol]).encode())
+    return h.hexdigest()
+
+
+def kod_ozeti() -> str:
+    """Yayınlanacak kod dosyalarının özeti; değişince main dalı yeniden yayınlanır."""
+    return _ozet(kod_dosyalari())

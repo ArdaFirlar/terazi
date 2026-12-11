@@ -53,6 +53,18 @@ OPENAPI = {
         "/api/portfoy/{id}": {"delete": {"summary": "İşlemi sil"}},
         "/api/izleme": {"get": {"summary": "İzleme listesi"}, "post": {"summary": "Ekle/çıkar"}},
         "/api/filtreler": {"get": {"summary": "Kayıtlı filtre setleri"}, "post": {"summary": "Filtre seti kaydet"}},
+        "/api/ai/ilk-okuma": {"get": {"summary": "İlk geriye dönük okumanın ilerlemesi, hızı, tahmini bitişi"},
+                              "post": {"summary": "İlk okumayı planla (önce adaylar, sonra piyasa değeri)"}},
+        "/api/ai/olcum": {"post": {"summary": "Model hız ölçümünü kuyruğa ekle"}},
+        "/api/ai/test": {"post": {"summary": "Model test setini kuyruğa ekle (okuma kalitesi)"}},
+        "/api/sirket/{ticker}/ai": {"get": {"summary": "Model notu, yönetim karnesi, profil, haberler, 'Sebebini araştır' sonucu"}},
+        "/api/sirket/{ticker}/not": {"get": {"summary": "Şirket tanıtım notu (Markdown)"},
+                                     "post": {"summary": "Tanıtım notu yazdır (kuyruğa, öncelikli)"}},
+        "/api/sirket/{ticker}/sebep": {"post": {"summary": "Fiyat hareketinin sebebini araştır (kuyruğa, öncelikli)"}},
+        "/api/sirket/{ticker}/yeniden-oku": {"post": {"summary": "Şirketin tüm belgelerini ve profilini yeniden okut (kuyruğa)"}},
+        "/api/raporlar": {"get": {"summary": "Yazılmış tanıtım notlarının listesi"}},
+        "/api/sohbet": {"post": {"summary": "Sohbete mesaj gönder {oturum?, metin, ticker?}"}},
+        "/api/sohbet/{oturum}": {"get": {"summary": "Sohbet geçmişi ve yanıt bekleniyor mu"}},
     },
 }
 
@@ -177,6 +189,12 @@ class Sunucu:
                         return self._json(veriler.makro(m))
                     if parca == ["isler"]:
                         return self._json(veriler.isler(m))
+                    if parca == ["ai", "ilk-okuma"]:
+                        return self._json(veriler.ilk_okuma(m))
+                    if parca == ["raporlar"]:
+                        return self._json(veriler.raporlar(m))
+                    if len(parca) == 2 and parca[0] == "sohbet":
+                        return self._json(veriler.sohbet(m, parca[1]))
                     if parca == ["ayarlar"]:
                         return self._json({"ayarlar": m.ayarlar(), "varsayilan": ayar.VARSAYILAN,
                                            "sektorler": ayar.SEKTORLER, "yerel": ayar.yerel_ayar(),
@@ -198,11 +216,53 @@ class Sunucu:
                             d = veriler.segment(m, t, q.get("siklik", "yillik"), q.get("eksen", "urun"))
                         elif parca[2] == "band":
                             d = veriler.fiyat_deger_bandi(m, t)
+                        elif parca[2] == "ai":
+                            d = veriler.sirket_ai(m, t)
+                        elif parca[2] == "not":
+                            d = veriler.tanitim_notu(m, t)
                         else:
                             d = None
                         return self._json(d) if d is not None else self._json({"hata": "bulunamadı"}, 404)
                 if yontem == "POST":
                     g = self._govde()
+                    if parca == ["ai", "olcum"]:
+                        i = m.q.ekle("ai_olcum", {}, kq.ONCELIK_KULLANICI, "Model hız ölçümü", model_gerekli=True,
+                                     tekil="ai_olcum")
+                        return self._json({"id": i})
+                    if parca == ["ai", "test"]:
+                        i = m.q.ekle("ai_test", {}, kq.ONCELIK_KULLANICI, "Model test seti", model_gerekli=True, tekil="ai_test")
+                        return self._json({"id": i})
+                    if parca == ["ai", "ilk-okuma"]:
+                        i = m.q.ekle("ai_ilk_okuma_planla", {}, kq.ONCELIK_KULLANICI, "İlk okumayı planla",
+                                     tekil="ai_ilk_okuma_planla")
+                        return self._json({"id": i})
+                    if len(parca) == 3 and parca[0] == "sirket" and parca[2] in ("not", "sebep"):
+                        srk = m.s.tek("SELECT cik, ticker FROM sirket WHERE ticker=?", (parca[1].upper(),))
+                        if not srk:
+                            return self._json({"hata": "bulunamadı"}, 404)
+                        tur = "ai_" + parca[2]
+                        baslik = ("Tanıtım notu: " if parca[2] == "not" else "Sebebini araştır: ") + srk["ticker"]
+                        i = m.q.ekle(tur, {"cik": srk["cik"], "ticker": srk["ticker"]}, kq.ONCELIK_KULLANICI, baslik,
+                                     model_gerekli=True, tekil=f"{tur}:{srk['cik']}")
+                        return self._json({"id": i, "model_acik": m.model_acik})
+                    if len(parca) == 3 and parca[0] == "sirket" and parca[2] == "yeniden-oku":
+                        srk = m.s.tek("SELECT cik FROM sirket WHERE ticker=?", (parca[1].upper(),))
+                        if not srk:
+                            return self._json({"hata": "bulunamadı"}, 404)
+                        from .ai import isci as ai_isci
+                        return self._json({"sonuc": ai_isci.yeniden_oku(m, srk["cik"]), "model_acik": m.model_acik})
+                    if parca == ["sohbet"]:
+                        metin = str(g.get("metin") or "").strip()[:4000]
+                        if not metin:
+                            return self._json({"hata": "boş mesaj"}, 400)
+                        oturum = str(g.get("oturum") or ulid.yeni())[:40]
+                        ticker = (str(g.get("ticker") or "").upper()[:12]) or None
+                        t0 = simdi()
+                        m.s.calistir("INSERT INTO ai_sohbet (id,oturum,rol,metin,ticker,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+                                     (ulid.yeni(), oturum, "kullanici", metin, ticker, t0, t0))
+                        m.q.ekle("ai_sohbet", {"oturum": oturum, "ticker": ticker}, kq.ONCELIK_KULLANICI - 1, "Sohbet yanıtı",
+                                 model_gerekli=True)
+                        return self._json({"oturum": oturum, "model_acik": m.model_acik})
                     if parca == ["model"]:
                         return self._json({"sonuc": m.model_ac() if g.get("acik") else m.model_kapat()})
                     if parca == ["isci"]:
@@ -214,7 +274,7 @@ class Sunucu:
                     if parca == ["isler", "ekle"]:
                         izinli = {"fiyat_gunluk", "sec_gunluk", "degerle_hepsi", "site_yayinla", "kod_yayinla",
                                   "fred", "altin", "sec_tickers", "logo_hepsi", "fsnds_hepsi", "insider_toplu",
-                                  "fiyat_gecmis"}
+                                  "fiyat_gecmis", "ai_ilk_okuma_planla", "ai_haber_planla"}
                         tur = g.get("tur")
                         if tur not in izinli:
                             return self._json({"hata": "izin verilmeyen iş"}, 400)

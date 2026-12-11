@@ -22,6 +22,11 @@ from .toplayici import piyasa, sec, veri_setleri
 
 log = logging.getLogger("terazi.motor")
 
+# Finansal veri işleme sürümü: kavram listesi ya da çeviri kuralları değişince artar; program açılınca bir kez
+# kurlar (FRED) → yabancı ADR oranları → tüm şirketlerin finansalları (ZIP'ten) → yeniden değerleme çalışır.
+# 2: yatırım harcaması etiketleri, IFRS kavramları, yabancı para birimi çevirisi, ADR oranı (karar 79-84).
+FACTS_SURUMU = 2
+
 KURULUM_ADIMLARI = [
     ("sec_tickers", "SEC ticker listesi"),
     ("sec_toplu_submissions", "SEC toplu indirme: submissions (~1,6 GB)"),
@@ -49,6 +54,8 @@ class Motor:
         self.su_an: dict | None = None
         self.model_proc: subprocess.Popen | None = None
         self._ctx_onbellek = None
+        from .ai.isci import AIIsci
+        self.ai = AIIsci(self)
 
     # ------------------------------------------------------------------ ayarlar
     def ayarlar(self) -> dict:
@@ -78,11 +85,17 @@ class Motor:
     def baslat(self):
         if not self.durum_al("kurulum_planlandi"):
             self.kurulum_planla()
+        elif (self.durum_al("facts_surumu") or 1) < FACTS_SURUMU:
+            self.q.ekle("fred", {}, 40, "FRED (kurlar dahil)", tekil="fred")
+            self.q.ekle("yabanci_hazirla", {}, 41, "Yabancı şirketler: ADR oranları", tekil="yabanci_hazirla")
+            self.q.ekle("facts_yeniden", {}, 42, "Finansalları yeniden işle ve değerle", tekil="facts_yeniden")
         self._is_parcacigi = threading.Thread(target=self._dongu, name="isci", daemon=True)
         self._is_parcacigi.start()
+        self.ai.baslat()
 
     def durdur(self):
         self._dur.set()
+        self.ai.durdur()
         self.model_kapat()
 
     def kurulum_planla(self):
@@ -97,7 +110,7 @@ class Motor:
                 time.sleep(2)
                 continue
             try:
-                is_ = self.q.al(self.model_acik)
+                is_ = self.q.al(False)          # model işleri AI işçisinde (ai/isci.py)
             except Exception:
                 log.exception("kuyruk okunamadı")
                 time.sleep(5)
@@ -149,6 +162,9 @@ class Motor:
             sec.sirket_guncelle(self.s, int(y["cik"]))
             self.q.ekle("degerle", {"cik": int(y["cik"])}, kq.ONCELIK_GUNLUK, f"Yeniden değerle {y.get('ticker', '')}",
                         tekil=f"degerle:{y['cik']}")
+            # Aşama 2: yeni beyanın yönetim metni de okunsun (model kapalıysa kuyrukta bekler)
+            self.q.ekle("ai_sirket", {"cik": int(y["cik"]), "ticker": y.get("ticker", "")}, kq.ONCELIK_NORMAL,
+                        f"Yeni beyanı oku: {y.get('ticker', '')}", model_gerekli=True, tekil=f"ai_sirket:{y['cik']}")
             return "güncellendi"
         if t == "fred":
             return f"{piyasa.fred_guncelle(self.s)} gözlem"
@@ -188,6 +204,29 @@ class Motor:
         if t == "logo_hepsi":
             from . import logo
             return logo.hepsi(self, il)
+        if t == "ai_ilk_okuma_planla":
+            from .ai import isci
+            return isci.ilk_okuma_planla(self)
+        if t == "ai_suzgec":
+            from .ai import isci
+            return isci.suzgec_yeniden_uygula(self)
+        if t == "ai_belge_yenile":
+            from .ai import isci
+            return isci.belge_yenile(self)
+        if t == "ai_haber_planla":
+            from .ai import isci
+            return isci.haber_planla(self)
+        if t == "yabanci_hazirla":
+            from . import yabanci
+            return yabanci.hazirla(self, il)
+        if t == "facts_yeniden":
+            n_zip, n_api = sec.facts_yeniden(self.s, {r["cik"] for r in sec.evren(self.s, a)}, lambda o, m: il(o * 0.6, m))
+            self.durum_yaz("facts_surumu", FACTS_SURUMU)
+            n = self.degerle_hepsi(lambda o, m: il(0.6 + o * 0.38, m))
+            from .ai import isci
+            yenile = isci.ilk_okuma_yenile(self)
+            self.q.ekle("site_yayinla", {}, kq.ONCELIK_GUNLUK, "Siteyi yayınla", tekil="site_yayinla")
+            return f"finansallar yeniden işlendi (ZIP {n_zip}, API {n_api}); {n} şirket değerlendi; {yenile}"
         if t == "temizle":
             self.q.temizle()
             return "eski işler silindi"
@@ -297,6 +336,8 @@ class Motor:
             "fiyat_ist": piyasa.fiyat_istatistik(),
             "insider": {r["cik"]: r for r in self.s.sorgu("SELECT * FROM insider")},
             "sektor_medyan": self.durum_al("sektor_medyan", {}) or {},
+            "karne": {r["cik"]: r for r in self.s.sorgu("SELECT cik, olculen, skor, ozet FROM ai_karne WHERE olculen >= 3")},
+            "ai_dikkat": self._ai_dikkat(),
             "bugun": date.today().isoformat(),
         }
 
@@ -305,8 +346,17 @@ class Motor:
         a = ctx["a"]
         satirlar, denetci = sec.sirket_verisi(cik)
         if not satirlar:
+            meta = sec.meta_oku(cik)
+            if meta.get("kur_yok"):
+                return {"_filtre": f"para birimi çevrilemedi ({meta.get('pb')})"}
             return None
         sr = metrik.seriler(satirlar)
+        # Eski veri: son finansal dönem 22 aydan eskiyse (ör. us-gaap'tan IFRS'e geçmiş, eski etiketleri kalmış
+        # yabancı şirketler) değerleme yapılmaz.
+        son_donem = max((p["bitis"] for m_ in ("gelir", "faaliyet_nakdi", "net_kar")
+                         for sk in ("yillik", "ceyreklik") for p in sr.get(m_, {}).get(sk, [])), default="")
+        if son_donem and son_donem < (date.today() - timedelta(days=670)).isoformat():
+            return {"_filtre": f"veri eski (son dönem {son_donem[:7]})"}
         f = ctx["fiyatlar"].get(ticker)
         fiyat = f["kapanis"] if f else None
         tur = sirket.get("deger_turu") or "Normal"
@@ -331,6 +381,13 @@ class Motor:
                        "zirveden_dusus": (1 - fiyat / fi["zirve_1y"]) if fi.get("zirve_1y") else None}
         bil = skor.bilesenler(sr, dg, ctx["insider"].get(cik), fiyat_bilgi)
         bay = skor.bayraklar(sr, beyanlar, denetci, dg)
+        # Aşama 2: söz tutma karnesi yönetim bileşenine, modelin bulduğu ciddi uyarılar bayraklara
+        k = ctx.get("karne", {}).get(cik)
+        if k and k.get("skor") is not None and "yonetim" in bil:
+            w = a.get("ai", {}).get("karne_agirligi", 0.4)
+            bil["yonetim"]["deger"] = (1 - w) * bil["yonetim"]["deger"] + w * k["skor"]
+        for u in ctx.get("ai_dikkat", {}).get(cik, []):
+            bay.append(u)
         g = skor.guvenlik(bil, bay, a)
         reel, y = degerleme.harita_y(fiyat, dg.get("baz"), dg["r"], ctx["enflasyon"], a)
         iskonto = (1 - fiyat / dg["baz"]) if dg.get("baz") else None
@@ -347,7 +404,7 @@ class Motor:
             "carpanlar": json.dumps({**{k: round(v, 3) for k, v in (dg.get("carpanlar") or {}).items()},
                                      "dagitim": 1 if ((metrik.ttm(sr, "temettu") or 0) + (metrik.ttm(sr, "geri_alim") or 0)) > 0 else 0}),
             "sinyal": sinyal, "deger_turu": tur, "spekulatif": int(dg.get("spekulatif", 0)),
-            "aciklama": json.dumps({"notlar": dg.get("aciklama", []), "buyume": dg.get("buyume"),
+            "aciklama": json.dumps({"notlar": dg.get("aciklama", []) + _yabanci_notlari(sec.meta_oku(cik)), "buyume": dg.get("buyume"),
                                     "fcf_marji": dg.get("fcf_marji"), "r": dg.get("r"), "g_t": dg.get("g_t"),
                                     "enflasyon": ctx["enflasyon"], "carpan_degeri": dg.get("carpan_degeri"),
                                     "hisse": dg.get("hisse"), "gelir_ttm": dg.get("gelir_ttm"),
@@ -390,6 +447,26 @@ class Motor:
         self.durum_yaz("son_degerleme", simdi())
         self.durum_yaz("enflasyon", {"deger": ctx["enflasyon"], "aciklama": ctx["enflasyon_aciklama"]})
         return len(satirlar)
+
+    def _ai_dikkat(self) -> dict[int, list]:
+        """Son 15 ayın yönetim metinlerinde modelin bulduğu ciddi uyarılar (alıntıyla doğrulanmış)."""
+        ADLAR = {"sureklilik": "Süreklilik şüphesi (going concern)", "ic_kontrol": "İç kontrolde önemli zayıflık",
+                 "yeniden_duzenleme": "Geçmiş tabloların yeniden düzenlenmesi"}
+        kesim = (date.today() - timedelta(days=460)).isoformat()
+        sonuc: dict[int, list] = {}
+        try:
+            satirlar = self.s.sorgu("SELECT cik, form, filed, sonuc FROM ai_okuma WHERE filed >= ? "
+                                    "AND sonuc NOT LIKE '%\"dikkat\": []%'", (kesim,))
+        except Exception:
+            return sonuc
+        for r in satirlar:
+            for d in (json.loads(r["sonuc"] or "{}").get("dikkat") or []):
+                if d.get("tur") in ADLAR:
+                    liste = sonuc.setdefault(r["cik"], [])
+                    if not any(x["kod"] == "ai_" + d["tur"] for x in liste):
+                        liste.append({"kod": "ai_" + d["tur"], "ciddiyet": "orta",
+                                      "metin": f"{ADLAR[d['tur']]} — model okuması, {r['form']} {r['filed']}"})
+        return sonuc
 
     def degerle_tek(self, cik: int):
         srk = self.s.tek("SELECT * FROM sirket WHERE cik=?", (cik,))
@@ -497,6 +574,7 @@ class Motor:
         m = self.ayarlar()["model"]
         if not os.path.exists(m["llama_server"]) or not os.path.exists(m["model"]):
             raise FileNotFoundError("llama-server ya da model dosyası bulunamadı (Ayarlar > Model)")
+        self._yetim_modeli_kapat(m)
         arg = [m["llama_server"], "-m", m["model"], "--host", "127.0.0.1", "--port", str(m["port"])]
         arg += [x for x in re.split(r"\s+", m.get("ek_argumanlar", "").strip()) if x]
         log_dosyasi = open(ayar.alt("log", "llama-server.log"), "ab")
@@ -505,15 +583,55 @@ class Motor:
         self.durum_yaz("model_durum", {"acik": True, "zaman": simdi()})
         return "açıldı"
 
-    def model_kapat(self) -> str:
-        if self.model_proc and self.model_proc.poll() is None:
-            self.model_proc.terminate()
-            try:
-                self.model_proc.wait(15)
-            except subprocess.TimeoutExpired:
-                self.model_proc.kill()
+    def _yetim_modeli_kapat(self, m: dict) -> None:
+        """Program zorla kapatıldıysa (durdur.bat) önceki llama-server açık kalmış olabilir: aynı porttaki,
+        aynı exe'den başlatılmış süreci kapatır. Başka programların llama-server'larına dokunmaz."""
+        if os.name != "nt":
+            return
+        exe = str(m["llama_server"]).replace("'", "''")
+        ps = (f"Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -eq '{exe}' -and "
+              f"$_.CommandLine -like '*--port {int(m['port'])}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                           capture_output=True, timeout=30, creationflags=0x08000000)
+        except Exception:
+            log.warning("eski llama-server süreci kontrol edilemedi", exc_info=True)
+
+    def model_bekci(self) -> None:
+        """Model açık olmalıyken llama-server kendiliğinden kapandıysa (çökme) yeniden açar.
+        Bir saatte 3 çökmeden sonra vazgeçer ve bildirim gönderir."""
+        d = self.durum_al("model_durum") or {}
+        if not d.get("acik") or self.model_proc is None:
+            return
+        kod = self.model_proc.poll()
+        if kod is None:
+            return
+        simdi_ts = time.time()
+        cokmeler = [t for t in (self.durum_al("model_cokmeler") or []) if t > simdi_ts - 3600]
+        log.warning("llama-server beklenmedik şekilde kapandı (çıkış kodu %s); son 1 saatte %d çökme", kod, len(cokmeler) + 1)
         self.model_proc = None
+        cokmeler.append(simdi_ts)
+        self.durum_yaz("model_cokmeler", cokmeler)
+        if len(cokmeler) > 3:
+            self.durum_yaz("model_durum", {"acik": False, "zaman": simdi(), "neden": f"çöktü (kod {kod})"})
+            self.bildir("sistem", "Model art arda kapandı", f"llama-server son 1 saatte {len(cokmeler)} kez kapandı (çıkış kodu {kod}). "
+                        "AI işleri bekliyor; Ayarlar > Yerel model argümanlarını kontrol edin.", tekrar_engel="model_cokme")
+            return
+        try:
+            self.model_ac()
+            log.info("llama-server yeniden açıldı")
+        except Exception:
+            log.exception("llama-server yeniden açılamadı")
+
+    def model_kapat(self) -> str:
+        proc, self.model_proc = self.model_proc, None          # önce durum: bekçi bunu çökme sanmasın
         self.durum_yaz("model_durum", {"acik": False, "zaman": simdi()})
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
         return "kapatıldı"
 
     def model_hatirlatma(self):
@@ -528,6 +646,18 @@ class Motor:
             bekleyen = self.s.tek("SELECT COUNT(*) n FROM is_kuyrugu WHERE durum='bekliyor' AND model_gerekli=1")["n"]
             self.bildir("hatirlatma", f"Model {int(kapali.total_seconds() // 3600)} saattir kapalı",
                         f"{bekleyen} AI işi bekliyor.", os_bildirimi=True, tekrar_engel="model_kapali")
+
+
+def _yabanci_notlari(meta: dict) -> list[str]:
+    notlar = []
+    if (meta.get("pb") or "USD") != "USD":
+        notlar.append(f"Finansallar {meta['pb']} cinsinden raporlanıyor; FRED aylık kurlarıyla dolara çevrildi "
+                      "(gelir tablosu ve nakit akışı dönem ortalaması, bilanço dönem sonu kuruyla).")
+    adr = meta.get("adr")
+    if adr and adr != 1:
+        oran = f"{adr:g} hisse" if adr >= 1 else f"1/{1 / adr:g} hisse"
+        notlar.append(f"Fiyat ADS başına: 1 ADS = {oran}. Hisse sayısı ve hisse başı rakamlar ADS'ye çevrildi.")
+    return notlar
 
 
 def _yuzde(v):

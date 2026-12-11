@@ -38,6 +38,19 @@ def log_kur():
     kok.addHandler(h)
     if sys.stdout and sys.stdout.isatty():
         kok.addHandler(logging.StreamHandler(sys.stdout))
+    # pythonw'da stderr yok: yerel (C düzeyi) çökmeler ve yakalanmamış hatalar iz bırakmadan kapanıyordu.
+    try:
+        import faulthandler
+        global _COKME
+        _COKME = open(klasor / "cokme.log", "a", encoding="utf-8")
+        _COKME.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} başladı (pid {os.getpid()}) ---\n")
+        _COKME.flush()
+        faulthandler.enable(_COKME, all_threads=True)
+    except Exception:
+        pass
+    sys.excepthook = lambda t, v, tb: logging.getLogger("terazi").critical("yakalanmamış hata", exc_info=(t, v, tb))
+    threading.excepthook = lambda a: logging.getLogger("terazi").critical(
+        "iş parçacığında yakalanmamış hata (%s)", a.thread.name if a.thread else "?", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
 
 
 def port_mesgul(port: int) -> bool:

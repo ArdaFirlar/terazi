@@ -21,7 +21,13 @@ class Queue(ABC):
              baslik: str = "", model_gerekli: bool = False, tekil: str | None = None) -> str: ...
 
     @abstractmethod
-    def al(self, model_acik: bool) -> dict | None: ...
+    def al(self, model_acik: bool, sadece_model: bool = False) -> dict | None: ...
+
+    @abstractmethod
+    def geri_birak(self, is_id: str, mesaj: str = "") -> None: ...
+
+    @abstractmethod
+    def kullanici_model_isi_var(self) -> bool: ...
 
     @abstractmethod
     def bitir(self, is_id: str, mesaj: str = "") -> None: ...
@@ -59,8 +65,14 @@ class SqliteQueue(Queue):
              1 if model_gerekli else 0, tekil, t, t))
         return i
 
-    def al(self, model_acik):
-        kosul = "" if model_acik else "AND model_gerekli=0"
+    def al(self, model_acik, sadece_model=False):
+        """Ana işçi yalnızca algoritma işlerini (model_gerekli=0), AI işçisi yalnızca model işlerini alır."""
+        if sadece_model:
+            if not model_acik:
+                return None
+            kosul = "AND model_gerekli=1"
+        else:
+            kosul = "AND model_gerekli=0"
         r = self.s.tek(f"SELECT * FROM is_kuyrugu WHERE durum='bekliyor' {kosul} "
                        "ORDER BY oncelik ASC, id ASC LIMIT 1")
         if not r:
@@ -87,6 +99,15 @@ class SqliteQueue(Queue):
         else:
             self.s.calistir("UPDATE is_kuyrugu SET durum='hata', mesaj=?, bitti=?, updated_at=? WHERE id=?",
                             (mesaj[:500], t, t, is_id))
+
+    def geri_birak(self, is_id, mesaj=""):
+        """İşi cezasız kuyruğa geri koy (model kapatıldı ya da kullanıcı isteğine yer açıldı)."""
+        self.s.calistir("UPDATE is_kuyrugu SET durum='bekliyor', deneme=MAX(0, deneme-1), mesaj=?, updated_at=? WHERE id=?",
+                        (mesaj[:500], simdi(), is_id))
+
+    def kullanici_model_isi_var(self):
+        return bool(self.s.tek("SELECT 1 FROM is_kuyrugu WHERE durum='bekliyor' AND model_gerekli=1 AND oncelik<=? LIMIT 1",
+                               (ONCELIK_KULLANICI,)))
 
     def ilerleme(self, is_id, oran, mesaj=""):
         self.s.calistir("UPDATE is_kuyrugu SET ilerleme=?, mesaj=?, updated_at=? WHERE id=?",

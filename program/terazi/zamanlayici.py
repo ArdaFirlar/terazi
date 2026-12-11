@@ -60,6 +60,9 @@ class Zamanlayici:
                     self.m.q.ekle("sec_tickers", {}, kq.ONCELIK_NORMAL, "SEC ticker listesi", tekil="sec_tickers")
                     self.m.q.ekle("fred", {}, kq.ONCELIK_NORMAL, "FRED makro verileri", tekil="fred")
                     self.m.q.ekle("temizle", {}, kq.ONCELIK_ARKA, "Eski işleri temizle", tekil="temizle")
+                    if a.get("ai", {}).get("haber_acik", True):
+                        self.m.q.ekle("ai_haber_planla", {}, kq.ONCELIK_NORMAL, "Adaylar için haber taraması",
+                                      tekil="ai_haber_planla")
                 # 4) Aylık: yeni segment dönemi
                 ay = date.today().strftime("%Y-%m")
                 if kurulum_bitti and date.today().day >= 3 and self._bir_kez("aylik", ay):

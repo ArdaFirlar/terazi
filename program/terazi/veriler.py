@@ -42,6 +42,7 @@ def durum(m, site=False) -> dict:
         "isci_nabiz": m.durum_al("isci_nabiz"),
         "enflasyon": m.durum_al("enflasyon"),
         "sirket_sayisi": s.tek("SELECT COUNT(*) n FROM degerleme")["n"],
+        "alim_bolgesi": s.tek("SELECT COUNT(*) n FROM degerleme WHERE x > 0 AND y > 0 AND spekulatif = 0")["n"],
         "evren_sayisi": s.tek("SELECT COUNT(*) n FROM sirket WHERE borsa IN ('NYSE','Nasdaq')")["n"],
         "su_an": m.su_an,
         "anahtarlar": {} if site else {
@@ -69,6 +70,7 @@ def harita(m, site=False) -> dict:
     pf = set() if site else set(m.portfoy_pozisyonlari())
     izleme = set() if site else {r["ticker"] for r in s.sorgu("SELECT ticker FROM izleme")}
     otuz = (date.today() - timedelta(days=30)).isoformat()
+    ai = ai_isaretler(m)
     noktalar = []
     for r in rows:
         bay = _j(r["bayraklar"], [])
@@ -85,6 +87,7 @@ def harita(m, site=False) -> dict:
             "lg": _logo_uzanti(r["ticker"]),
             "iz": [[_yuvarla(x, 3), _yuvarla(y, 3)] for _, x, y in haftalik[-12:]] if len(haftalik) > 1 else [],
             "dt": 1 if _temettu_var(r) else 0,
+            **ai.get(r["cik"], {}),          # mo: moat, kr: karne kovası, r: tanıtım notu var
         }
         if not site:
             n["pf"] = 1 if r["ticker"] in pf else 0
@@ -342,7 +345,7 @@ def isler(m) -> dict:
                   "ORDER BY bitti DESC LIMIT 20")
     return {"durum": durum(m), "turler": sorted(ozet.values(), key=lambda x: x["tur"]),
             "siradaki": siradaki, "calisan": calisan, "son": son,
-            "ilk_okuma": {"durum": "Aşama 2", "yuzde": 0, "aciklama": "Yerel model Aşama 2'de devreye girecek."}}
+            "ilk_okuma": ilk_okuma(m)}
 
 
 # ---------------------------------------------------------------------------
@@ -383,3 +386,138 @@ def portfoy(m) -> dict:
             toplam_maliyet_g += p["maliyet_gram"]
     return {"pozisyonlar": satirlar, "islemler": islemler, "toplam_usd": toplam, "maliyet_usd": toplam_maliyet,
             "gram_altin_usd": gram, "toplam_gram": (toplam / gram) if gram else None, "maliyet_gram": toplam_maliyet_g}
+
+
+# ---------------------------------------------------------------------------
+# Aşama 2: yerel AI
+def _ai_tablo_var(m) -> bool:
+    return bool(m.s.tek("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_belge'"))
+
+
+ORT_BELGE_SIRKET = 22          # ölçüm gelene kadar: 3 yılda ~3 10-K + 9 10-Q + 10 bülten
+
+
+def ilk_okuma(m) -> dict:
+    """İlk geriye dönük okumanın ilerlemesi, hızı ve tahmini bitişi."""
+    if not _ai_tablo_var(m):
+        return {"durum": "hazır değil"}
+    s = m.s
+    plan = m.durum_al("ai_ilk_okuma") or {}
+    belge = {r["durum"]: r["n"] for r in s.sorgu("SELECT durum, COUNT(*) n FROM ai_belge GROUP BY durum")}
+    okundu, bekleyen = belge.get("okundu", 0), belge.get("bekliyor", 0)
+    biten_sirket = s.tek("SELECT COUNT(*) n FROM ai_profil p WHERE NOT EXISTS "
+                         "(SELECT 1 FROM ai_belge b WHERE b.cik=p.cik AND b.durum='bekliyor')")["n"]
+    planli_sirket = s.tek("SELECT COUNT(DISTINCT cik) n FROM ai_belge")["n"]
+    toplam_sirket = plan.get("sirket") or s.tek("SELECT COUNT(*) n FROM degerleme")["n"]
+    son = s.sorgu("SELECT sure, girdi_token, cikti_token FROM ai_belge WHERE durum='okundu' AND sure > 0 "
+                  "ORDER BY okundu_at DESC LIMIT 300")
+    olcum = m.durum_al("ai_olcum_son") or {}
+    if son:
+        sn_belge = sum(r["sure"] for r in son) / len(son)
+        tok_sn = sum((r["girdi_token"] or 0) + (r["cikti_token"] or 0) for r in son) / max(1e-9, sum(r["sure"] for r in son))
+        kaynak = f"son {len(son)} belgenin ölçümü"
+    elif olcum.get("notlar"):
+        n = json.loads(olcum["notlar"])
+        # ölçüm 10-Q'su (~10k token); ortalama belge ~9k token varsayılır
+        sn_belge = n.get("belge_sure") or 0
+        tok_sn = olcum.get("toplam_hiz") or 0
+        kaynak = "hız ölçümü (AAPL 10-Q)"
+    else:
+        sn_belge, tok_sn, kaynak = None, None, "henüz ölçüm yok"
+    profiller = m.durum_al("ai_profil_sureler") or []
+    sn_profil = (sum(profiller) / len(profiller)) if profiller else (sn_belge * 1.6 if sn_belge else None)
+    belge_sirket = ((okundu + belge.get("atlandi", 0) + bekleyen) / planli_sirket) if planli_sirket >= 20 else ORT_BELGE_SIRKET
+    planlanmamis = max(0, toplam_sirket - planli_sirket)
+    kalan_belge = bekleyen + planlanmamis * belge_sirket
+    kalan_profil = max(0, toplam_sirket - s.tek("SELECT COUNT(*) n FROM ai_profil")["n"])
+    kalan_sn = (kalan_belge * sn_belge + kalan_profil * (sn_profil or 0)) if sn_belge else None
+    toplam_belge = okundu + belge.get("atlandi", 0) + kalan_belge
+    su_an = getattr(getattr(m, "ai", None), "su_an", None)
+    return {
+        "planlandi": plan.get("planlandi"), "toplam_sirket": toplam_sirket, "biten_sirket": biten_sirket,
+        "aday": plan.get("aday"), "belge": belge, "okundu": okundu, "kalan_belge": round(kalan_belge),
+        "yuzde": (okundu + belge.get("atlandi", 0)) / toplam_belge if toplam_belge else 0,
+        "sn_belge": _yuvarla(sn_belge, 1), "token_sn": _yuvarla(tok_sn, 1), "hiz_kaynagi": kaynak,
+        "kalan_saat": _yuvarla(kalan_sn / 3600, 1) if kalan_sn else None,
+        "belge_saat": _yuvarla(3600 / sn_belge, 1) if sn_belge else None,
+        "su_an": su_an, "olcum": olcum or None, "model_acik": m.model_acik,
+        "test": m.durum_al("ai_test_son"),
+    }
+
+
+def _karne_kovasi(oran):
+    if oran is None:
+        return None
+    return "iyi" if oran >= 0.7 else ("orta" if oran >= 0.45 else "zayif")
+
+
+def ai_isaretler(m) -> dict[int, dict]:
+    """Harita filtreleri için: moat, karne kovası, tanıtım notu var mı."""
+    if not _ai_tablo_var(m):
+        return {}
+    d: dict[int, dict] = {}
+    for r in m.s.sorgu("SELECT cik, moat FROM ai_profil"):
+        d.setdefault(r["cik"], {})["mo"] = r["moat"]
+    for r in m.s.sorgu("SELECT cik, oran FROM ai_karne WHERE olculen >= 3"):
+        d.setdefault(r["cik"], {})["kr"] = _karne_kovasi(r["oran"])
+    for r in m.s.sorgu("SELECT cik FROM ai_not"):
+        d.setdefault(r["cik"], {})["r"] = 1
+    return d
+
+
+def sirket_ai(m, ticker: str) -> dict | None:
+    """Şirket detayındaki AI bölümleri: model notu, yönetim karnesi, profil, haberler, 'Sebebini araştır'."""
+    srk = _sirket(m, ticker)
+    if not srk or not _ai_tablo_var(m):
+        return None
+    s, cik = m.s, srk["cik"]
+    prof = s.tek("SELECT accn, filed, moat, ceo, ceo_baslangic, sonuc FROM ai_profil WHERE cik=?", (cik,))
+    karne = s.tek("SELECT olculen, tutan, asan, kacan, oran, skor, ozet, updated_at FROM ai_karne WHERE cik=?", (cik,))
+    hedefler = s.sorgu("SELECT filed, metrik, aciklama, mali_yil, ceyrek, alt, ust, birim, alinti, donem, gerceklesen, sonuc, sapma "
+                       "FROM ai_hedef WHERE cik=? ORDER BY filed DESC LIMIT 60", (cik,))
+    okumalar = []
+    for r in s.sorgu("SELECT accn, form, filed, ton, sonuc FROM ai_okuma WHERE cik=? ORDER BY filed DESC LIMIT 8", (cik,)):
+        o = _j(r["sonuc"], {})
+        okumalar.append({"accn": r["accn"], "form": r["form"], "filed": r["filed"], "ton": r["ton"], "ozet": o.get("ozet"),
+                         "hedefler": o.get("hedefler", []), "yeni_riskler": o.get("yeni_riskler", []),
+                         "beyanlar": o.get("beyanlar", []), "dikkat": o.get("dikkat", [])})
+    belgeler = {r["durum"]: r["n"] for r in s.sorgu("SELECT durum, COUNT(*) n FROM ai_belge WHERE cik=? GROUP BY durum", (cik,))}
+    from .ai.haber import ilgili_mi
+    haberler = [h for h in s.sorgu("SELECT tarih, baslik, url, kaynak, onem, ton, ozet FROM haber WHERE cik=? "
+                                   "AND (ilgili IS NULL OR ilgili=1) ORDER BY tarih DESC LIMIT 60", (cik,))
+                if ilgili_mi(srk["ad"], srk["ticker"], h["baslik"])][:12]
+    notu = s.tek("SELECT kelime, updated_at FROM ai_not WHERE cik=?", (cik,))
+    bekleyen = {r["tur"]: r["durum"] for r in s.sorgu(
+        "SELECT tur, durum FROM is_kuyrugu WHERE durum IN ('bekliyor','calisiyor') AND tur IN ('ai_not','ai_sebep','ai_sirket') "
+        "AND yuk LIKE ?", (f'%"cik": {cik}%',))}
+    return {
+        "cik": cik, "profil": prof and {**{k: prof[k] for k in ("filed", "moat", "ceo", "ceo_baslangic")}, **_j(prof["sonuc"], {})},
+        "karne": karne, "hedefler": hedefler, "okumalar": okumalar, "belgeler": belgeler, "haberler": haberler,
+        "haber_ozet": m.durum_al(f"haber_ozet:{cik}"), "sebep": m.durum_al(f"sebep:{cik}"),
+        "not": notu, "bekleyen": bekleyen, "model_acik": m.model_acik,
+    }
+
+
+def tanitim_notu(m, ticker: str) -> dict | None:
+    srk = _sirket(m, ticker)
+    if not srk or not _ai_tablo_var(m):
+        return None
+    r = m.s.tek("SELECT ticker, metin, kaynaklar, kelime, model, sure, updated_at FROM ai_not WHERE cik=?", (srk["cik"],))
+    if not r:
+        return {"t": srk["ticker"], "a": srk["ad"], "yok": True}
+    return {"t": srk["ticker"], "a": srk["ad"], "sektor": srk["sektor"], "metin": r["metin"],
+            "kaynaklar": _j(r["kaynaklar"], []), "kelime": r["kelime"], "model": r["model"], "tarih": r["updated_at"]}
+
+
+def sohbet(m, oturum: str) -> dict:
+    mesajlar = m.s.sorgu("SELECT rol, metin, ticker, created_at FROM ai_sohbet WHERE oturum=? ORDER BY created_at, id", (oturum,))
+    bekliyor = bool(m.s.tek("SELECT 1 FROM is_kuyrugu WHERE tur='ai_sohbet' AND durum IN ('bekliyor','calisiyor') AND yuk LIKE ?",
+                            (f'%"{oturum}"%',)))
+    return {"oturum": oturum, "mesajlar": mesajlar, "bekliyor": bekliyor, "model_acik": m.model_acik}
+
+
+def raporlar(m) -> list[dict]:
+    if not _ai_tablo_var(m):
+        return []
+    return m.s.sorgu("SELECT n.ticker t, s.ad a, s.sektor s, n.kelime, n.updated_at tarih FROM ai_not n "
+                     "JOIN sirket s ON s.cik=n.cik ORDER BY n.updated_at DESC LIMIT 500")

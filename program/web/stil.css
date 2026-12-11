@@ -189,3 +189,11 @@ table.tablo tr.tik:hover td { background: var(--soft); }
   .bant .le { font-size: 11px; }
   .gizle-mobil { display: none !important; }
 }
+
+/* Aşama 2: sohbet girdileri ve okuma sayfası yazdırma */
+.girdi { min-height: 40px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--soft); color: var(--text); font: inherit; font-size: 14px; resize: vertical; }
+.okuma p { line-height: 1.75; }
+@media print {
+  #yanmenu, #altmenu, .okuma-ust, .okuma-toc { display: none !important; }
+  .okuma-sayfa { margin: 0 !important; background: #fff !important; color: #000 !important; }
+}

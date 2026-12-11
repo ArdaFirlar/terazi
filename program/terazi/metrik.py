@@ -32,9 +32,20 @@ KAVRAMLAR: dict[str, tuple[str, list[tuple[str, str]]]] = {
                             ("us-gaap", "DepreciationAmortizationAndAccretionNet"), ("us-gaap", "Depreciation")]),
     "faaliyet_nakdi": ("akis", [("us-gaap", "NetCashProvidedByUsedInOperatingActivities"),
                                 ("us-gaap", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations")]),
+    # Üretim/altyapı yatırımları (kullanıcı kararı, karar 79). Gayrimenkul alımı, maddi olmayan varlık ve
+    # kiralık ekipman alımı bilerek yok: büyüme/satın alma niteliğinde.
     "yatirim_harcamasi": ("akis", [("us-gaap", "PaymentsToAcquirePropertyPlantAndEquipment"),
                                    ("us-gaap", "PaymentsToAcquireProductiveAssets"),
-                                   ("us-gaap", "PaymentsForCapitalImprovements")]),
+                                   ("us-gaap", "PaymentsForCapitalImprovements"),
+                                   ("us-gaap", "PaymentsToAcquireOtherProductiveAssets"),
+                                   ("us-gaap", "PaymentsToAcquireOtherPropertyPlantAndEquipment"),
+                                   ("us-gaap", "PaymentsForProceedsFromProductiveAssets"),
+                                   ("us-gaap", "PaymentsToAcquireOilAndGasPropertyAndEquipment"),
+                                   ("us-gaap", "PaymentsToAcquireOilAndGasProperty"),
+                                   ("us-gaap", "PaymentsToExploreAndDevelopOilAndGasProperties"),
+                                   ("us-gaap", "PaymentsToAcquireMiningAssets"),
+                                   ("us-gaap", "PaymentsForConstructionInProcess"),
+                                   ("us-gaap", "PaymentsToAcquireWaterAndWasteWaterSystems")]),
     "hisse_bazli_odeme": ("akis", [("us-gaap", "ShareBasedCompensation"), ("us-gaap", "AllocatedShareBasedCompensationExpense")]),
     "temettu": ("akis", [("us-gaap", "PaymentsOfDividends"), ("us-gaap", "PaymentsOfDividendsCommonStock")]),
     "geri_alim": ("akis", [("us-gaap", "PaymentsForRepurchaseOfCommonStock")]),
@@ -67,8 +78,49 @@ KAVRAMLAR: dict[str, tuple[str, list[tuple[str, str]]]] = {
     "serefiye": ("stok", [("us-gaap", "Goodwill")]),
     "dolasimdaki_hisse": ("stok", [("dei", "EntityCommonStockSharesOutstanding")]),
 }
+# Yabancı ihraççıların IFRS (ifrs-full) karşılıkları. us-gaap'tan sonra denenir (aynı dönemde us-gaap kazanır).
+IFRS_KAVRAMLAR: dict[str, list[str]] = {
+    "gelir": ["Revenue", "RevenueFromContractsWithCustomers"],
+    "satis_maliyeti": ["CostOfSales"],
+    "brut_kar": ["GrossProfit"],
+    "faaliyet_kari": ["ProfitLossFromOperatingActivities"],
+    "net_kar": ["ProfitLossAttributableToOwnersOfParent", "ProfitLoss"],
+    "vergi_oncesi": ["ProfitLossBeforeTax"],
+    "vergi": ["IncomeTaxExpenseContinuingOperations"],
+    "faiz_gideri": ["InterestExpense", "FinanceCosts"],
+    "amortisman": ["DepreciationAndAmortisationExpense", "AdjustmentsForDepreciationAndAmortisationExpense"],
+    "faaliyet_nakdi": ["CashFlowsFromUsedInOperatingActivities"],
+    "yatirim_harcamasi": ["PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+                          "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets"],
+    "hisse_bazli_odeme": ["AdjustmentsForSharebasedPayments", "ExpenseFromSharebasedPaymentTransactionsWithEmployees"],
+    "temettu": ["DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities", "DividendsPaidClassifiedAsFinancingActivities",
+                "DividendsPaid"],
+    "geri_alim": ["PaymentsToAcquireOrRedeemEntitysShares", "PurchaseOfTreasuryShares"],
+    "arge": ["ResearchAndDevelopmentExpense"],
+    "satin_alma": ["CashFlowsUsedInObtainingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities"],
+    "hbk": ["DilutedEarningsLossPerShare", "BasicAndDilutedEarningsLossPerShare", "BasicEarningsLossPerShare"],
+    "hisse_sayisi": ["AdjustedWeightedAverageShares", "WeightedAverageShares"],
+    "nakit": ["CashAndCashEquivalents"],
+    "kisa_yatirim": ["CurrentInvestments"],
+    "uzun_borc": ["LongtermBorrowings"],
+    "uzun_borc_kisa": ["CurrentPortionOfLongtermBorrowings"],
+    "kisa_borc": ["ShorttermBorrowings"],
+    "ozkaynak": ["EquityAttributableToOwnersOfParent", "Equity"],
+    "varliklar": ["Assets"],
+    "yukumlulukler": ["Liabilities"],
+    "donen_varlik": ["CurrentAssets"],
+    "kisa_yukumluluk": ["CurrentLiabilities"],
+    "alacaklar": ["TradeAndOtherCurrentReceivables", "CurrentTradeReceivables"],
+    "stoklar": ["Inventories"],
+    "dagitilmamis_kar": ["RetainedEarnings"],
+    "serefiye": ["Goodwill"],
+}
+for _m, _liste in IFRS_KAVRAMLAR.items():
+    KAVRAMLAR[_m][1].extend(("ifrs-full", k) for k in _liste)
+
 DENETCI_KAVRAMI = ("dei", "AuditorName")
 FORMLAR = {"10-K", "10-Q", "10-K/A", "10-Q/A", "10-KT", "20-F", "20-F/A", "40-F", "40-F/A"}
+_HISSE_METRIK = {"hisse_sayisi", "dolasimdaki_hisse"}
 
 
 def _gun(s: str | None) -> date | None:
@@ -80,17 +132,82 @@ def _gun(s: str | None) -> date | None:
         return None
 
 
-def facts_cikar(cf: dict) -> tuple[list[dict], list[dict]]:
-    """companyfacts JSON → (uzun satırlar, denetçi kayıtları)."""
+def para_birimi(facts: dict) -> str:
+    """Raporlama para birimi: finansal kavramlarda en sık geçen 3 harfli para birimi. Yabancı ihraççılar
+    yalnızca son yılın 'kolaylık çevirisini' USD olarak etiketler; yerel para birimi bunun yarısından
+    sık geçiyorsa asıl para birimi odur."""
+    say: dict[str, int] = {}
+    for _, (tur, liste) in KAVRAMLAR.items():
+        for taks, kavram in liste:
+            for birim, kayitlar in (facts.get(taks, {}).get(kavram) or {}).get("units", {}).items():
+                if len(birim) == 3 and birim.isalpha() and birim.isupper():
+                    say[birim] = say.get(birim, 0) + sum(1 for f in kayitlar if f.get("form") in FORMLAR)
+    if not say:
+        return "USD"
+    yerel = {k: v for k, v in say.items() if k != "USD"}
+    if yerel:
+        en = max(yerel, key=yerel.get)
+        if yerel[en] >= 0.5 * say.get("USD", 0):
+            return en
+    return "USD"
+
+
+def _aylar(bas: date, bit: date) -> list[str]:
+    sonuc, y, a = [], bas.year, bas.month
+    while (y, a) <= (bit.year, bit.month):
+        sonuc.append(f"{y:04d}-{a:02d}")
+        a += 1
+        if a > 12:
+            y, a = y + 1, 1
+    return sonuc
+
+
+def _kur(kurlar: dict[str, float], bas: str, bit: str) -> float | None:
+    """Dönemin ortalama kuru (akış) ya da dönem sonu ayının kuru (stok). 1 birim = ? USD."""
+    b = _gun(bit)
+    if not b:
+        return None
+    a = _gun(bas)
+    if a and a < b:
+        aylar = _aylar(a, b)
+        # dönem ayın son günlerinde başlıyorsa (ör. 2024-12-31 → 2025-12-31) ilk ayı sayma
+        if a.day >= 25 and len(aylar) > 1:
+            aylar = aylar[1:]
+    else:
+        aylar = [f"{b.year:04d}-{b.month:02d}"]
+    degerler = [kurlar[x] for x in aylar if x in kurlar]
+    if not degerler or len(degerler) < 0.75 * len(aylar):
+        return None
+    return sum(degerler) / len(degerler)
+
+
+def facts_cikar(cf: dict, kur: dict | None = None, adr: float | None = None) -> tuple[list[dict], list[dict], dict]:
+    """companyfacts JSON → (uzun satırlar, denetçi kayıtları, meta).
+
+    - Para birimi USD değilse (yabancı ihraççı) değerler FRED aylık kurlarıyla dolara çevrilir: akış kalemleri
+      dönemin ortalama kuruyla, bilanço kalemleri dönem sonu ayının kuruyla. Kur yoksa parasal satır üretilmez.
+    - adr: bir ADS'nin karşılığı adi hisse. Hisse sayıları ADS'ye çevrilir (÷ adr), hisse başı kazanç ADS başına
+      olur (× adr); böylece fiyat (ADS başına) ile tutarlı olur.
+    meta: {"pb": para birimi, "kur_yok": bool, "adr": oran, "cevrilen": n}"""
     satirlar: list[dict] = []
     facts = cf.get("facts", {})
+    pb = para_birimi(facts)
+    kurlar = (kur or {}).get(pb) if pb != "USD" else None
+    meta = {"pb": pb, "kur_yok": bool(pb != "USD" and not kurlar), "adr": adr, "cevrilen": 0, "kur_eksik": 0}
+    if pb == "USD":
+        kabul = {"USD": "para", "USD/shares": "hbk", "shares": "hisse"}
+    elif kurlar:
+        kabul = {pb: "para", f"{pb}/shares": "hbk", "shares": "hisse"}
+    else:
+        kabul = {}                                   # para birimi çevrilemiyor: şirket değerlenmez
     for metrik, (tur, liste) in KAVRAMLAR.items():
         for oncelik, (taks, kavram) in enumerate(liste):
             k = facts.get(taks, {}).get(kavram)
             if not k:
                 continue
             for birim, kayitlar in k.get("units", {}).items():
-                if birim not in ("USD", "USD/shares", "shares"):
+                cins = kabul.get(birim)
+                if not cins:
                     continue
                 for f in kayitlar:
                     if f.get("form") not in FORMLAR:
@@ -98,20 +215,35 @@ def facts_cikar(cf: dict) -> tuple[list[dict], list[dict]]:
                     v = f.get("val")
                     if v is None:
                         continue
+                    v = float(v)
+                    if cins != "hisse" and kurlar:
+                        oran = _kur(kurlar, f.get("start") or "", f.get("end") or "")
+                        if oran is None:
+                            meta["kur_eksik"] += 1
+                            continue
+                        v *= oran
+                        meta["cevrilen"] += 1
+                    if adr and adr != 1:
+                        if cins == "hisse" and metrik in _HISSE_METRIK:
+                            v /= adr
+                        elif cins == "hbk":
+                            v *= adr
                     satirlar.append({
                         "metrik": metrik, "kavram": kavram, "oncelik": oncelik,
                         "baslangic": f.get("start") or "", "bitis": f.get("end") or "",
-                        "deger": float(v), "fy": f.get("fy") or 0, "fp": f.get("fp") or "",
+                        "deger": v, "fy": f.get("fy") or 0, "fp": f.get("fp") or "",
                         "form": f.get("form") or "", "beyan": f.get("filed") or "", "accn": f.get("accn") or "",
                         "frame": f.get("frame") or "",
                     })
+    if not kabul:
+        satirlar = []
     denetci = []
     k = facts.get(DENETCI_KAVRAMI[0], {}).get(DENETCI_KAVRAMI[1])
     if k:
         for birim, kayitlar in k.get("units", {}).items():
             for f in kayitlar:
                 denetci.append({"bitis": f.get("end"), "beyan": f.get("filed"), "ad": str(f.get("val"))})
-    return satirlar, denetci
+    return satirlar, denetci, meta
 
 
 def parquet_yaz(satirlar: list[dict], yol: Path) -> None:

@@ -76,9 +76,27 @@
     async isler() {
       if (V.yerelMi) return yerel('/isler');
       const d = await statik('durum.json');
-      return { durum: d, turler: [], siradaki: [], calisan: d.su_an ? [d.su_an] : [], son: [], ilk_okuma: { durum: 'Aşama 2', yuzde: 0 } };
+      return { durum: d, turler: [], siradaki: [], calisan: d.su_an ? [d.su_an] : [], son: [], ilk_okuma: d.ilk_okuma || { yuzde: 0 } };
     },
+    async sirketAI(t) {
+      if (V.yerelMi) return yerel('/sirket/' + t + '/ai');
+      const p = await sirketPaketi(t); return p ? p.ai : null;
+    },
+    async not(t) {
+      if (V.yerelMi) return yerel('/sirket/' + t + '/not');
+      const p = await sirketPaketi(t); return p && p.not ? p.not : { t, yok: true };
+    },
+    async raporlar() { return V.yerelMi ? yerel('/raporlar') : statik('raporlar.json'); },
+    async ilkOkuma() { return V.yerelMi ? yerel('/ai/ilk-okuma') : (await V.isler()).ilk_okuma; },
     // --- yalnızca yerel ---
+    notYaz: (t) => yerel('/sirket/' + t + '/not', { yontem: 'POST', govde: {} }),
+    sebepAra: (t) => yerel('/sirket/' + t + '/sebep', { yontem: 'POST', govde: {} }),
+    yenidenOku: (t) => yerel('/sirket/' + t + '/yeniden-oku', { yontem: 'POST', govde: {} }),
+    olcum: () => yerel('/ai/olcum', { yontem: 'POST', govde: {} }),
+    testSeti: () => yerel('/ai/test', { yontem: 'POST', govde: {} }),
+    ilkOkumaBaslat: () => yerel('/ai/ilk-okuma', { yontem: 'POST', govde: {} }),
+    sohbetGonder: (metin, oturum, ticker) => yerel('/sohbet', { yontem: 'POST', govde: { metin, oturum, ticker } }),
+    sohbet: (oturum) => yerel('/sohbet/' + oturum),
     ayarlar: () => yerel('/ayarlar'),
     ayarlariKaydet: (a) => yerel('/ayarlar', { yontem: 'PUT', govde: a }),
     portfoy: () => yerel('/portfoy'),

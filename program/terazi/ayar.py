@@ -94,6 +94,7 @@ VARSAYILAN = {
         "hedef_reel_getiri": 0.06,
         "enflasyon_kaynagi": "m2",   # "m2" = M2 büyümesi − reel büyüme, "elle"
         "enflasyon_elle": 0.03,
+        "enflasyon_yil": 10,         # M2 − reel büyüme penceresi (yıl, yıllık bileşik)
         "ufuk_yil": 5,
         "dcf_yil": 10,
         "normal_fcf_yil": 5,
@@ -114,7 +115,7 @@ VARSAYILAN = {
         "piyasa": 0.5,
     },
     "bayrak_cezasi": 0.25,
-    "harita_olcek": 0.08,            # dikey eksen: (reel getiri − hedef) / ölçek → tanh
+    "harita_olcek": 0.15,            # dikey eksen: (reel getiri − hedef) / ölçek → tanh
     "zamanlama": {
         "fiyat_saati": "08:10",      # TR saati; Massive Grouped Daily ~08:00'de hazır
         "sec_kontrol_dk": 120,
@@ -129,7 +130,17 @@ VARSAYILAN = {
         "model": r"F:\AI\models\models--unsloth--Qwen4-35B-A3B-GGUF\snapshots\3260a77d6f04ad2a5b227b1915b6a1d148140fad\UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
         "mmproj": r"F:\AI\models\models--unsloth--Qwen4-35B-A3B-GGUF\snapshots\3260a77d6f04ad2a5b227b1915b6a1d148140fad\mmproj-BF16.gguf",
         "port": 8766,
-        "ek_argumanlar": "-ngl 99 --n-cpu-moe 28 -c 32768 --jinja",
+        "ek_argumanlar": "-c 32768 --jinja -np 1 --load-mode none",   # GPU/CPU dağılımı: llama.cpp auto-fit
+    },
+    "ai": {
+        "okuma_yil": 3,              # herkes: son 3 yıl (10-K, 10-Q, sonuç bültenleri)
+        "aday_yil_sinir": 10,        # adaylar: mevcut CEO'nun dönemi, en fazla 10 yıl (10-K + bültenler)
+        "aday_x_min": 0.0,           # aday: güvenlik ≥ bu ve beklenen getiri ekseni ≥ aday_y_min (ya da AL sinyali)
+        "aday_y_min": 0.0,
+        "oncelik_aday": 60,
+        "oncelik_diger": 70,
+        "karne_agirligi": 0.4,       # yönetim bileşeninde söz tutma karnesinin payı (en az 3 ölçülmüş hedef)
+        "haber_acik": True,          # adaylar için haftalık GDELT taraması
     },
     "yayin": {
         "acik": True,

@@ -108,6 +108,11 @@ CREATE TABLE IF NOT EXISTS beyan (
   items TEXT, islendi INTEGER DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_beyan_cik ON beyan(cik, filed);
+
+CREATE TABLE IF NOT EXISTS yabanci (
+  id TEXT NOT NULL, cik INTEGER PRIMARY KEY, form TEXT, accn TEXT, filed TEXT, adr_orani REAL, alinti TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 """
 
 

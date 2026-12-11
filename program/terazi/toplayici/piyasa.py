@@ -12,7 +12,10 @@ log = logging.getLogger("terazi.piyasa")
 
 MASSIVE_URL = "https://api.massive.com/v2/aggs/grouped/locale/us/market/stocks/{gun}?adjusted=true&include_otc=false&apiKey={k}"
 FRED_URL = "https://api.stlouisfed.org/fred/series/observations?series_id={s}&api_key={k}&file_type=json&observation_start={b}"
-ALTIN_URL = "https://api.gold-api.com/price/XAU"
+ALTIN_KAYNAKLARI = [
+    "https://api.gold-api.com/price/XAU",
+    "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
+]
 GRAM_ONS = 31.1035
 
 FRED_SERILERI = {
@@ -22,6 +25,18 @@ FRED_SERILERI = {
     "DGS10": "10 yıllık faiz",
     "T10YIE": "10 yıllık başabaş enflasyon",
     "PCEPILFE": "Çekirdek PCE",
+}
+
+
+# Yabancı ihraççıların raporlama para birimini dolara çevirmek için FRED aylık ortalama kurları (H.10).
+# (seri, ters) — ters=True: seri "1 birim = X USD" (EUR, GBP, AUD, NZD); değilse "1 USD = X birim".
+KUR_SERILERI = {
+    "CNY": ("EXCHUS", False), "JPY": ("EXJPUS", False), "EUR": ("EXUSEU", True), "GBP": ("EXUSUK", True),
+    "CAD": ("EXCAUS", False), "KRW": ("EXKOUS", False), "INR": ("EXINUS", False), "BRL": ("EXBZUS", False),
+    "CHF": ("EXSZUS", False), "TWD": ("EXTAUS", False), "MXN": ("EXMXUS", False), "HKD": ("EXHKUS", False),
+    "SEK": ("EXSDUS", False), "NOK": ("EXNOUS", False), "DKK": ("EXDNUS", False), "SGD": ("EXSIUS", False),
+    "AUD": ("EXUSAL", True), "NZD": ("EXUSNZ", True), "ZAR": ("EXSFUS", False), "THB": ("EXTHUS", False),
+    "MYR": ("EXMAUS", False),
 }
 
 
@@ -162,11 +177,46 @@ def fred_guncelle(s: Store) -> int:
                 continue
         s.upsert_toplu("makro", satirlar, ["seri", "tarih"])
         n += len(satirlar)
+    # Kurlar: biri alınamazsa (seri kaldırılmış vb.) diğerleri sürer; o para birimiyle raporlayanlar değerlenmez.
+    for pb, (seri, _) in KUR_SERILERI.items():
+        son = s.tek("SELECT MAX(tarih) t FROM makro WHERE seri=?", (seri,))
+        bas = son["t"] if son and son["t"] else "2005-01-01"
+        try:
+            d = ag.json_al(FRED_URL.format(s=seri, k=k, b=bas))
+        except ag.AgHatasi as e:
+            log.warning("kur serisi alınamadı %s (%s): %s", seri, pb, e)
+            continue
+        satirlar = []
+        for o in d.get("observations", []):
+            try:
+                satirlar.append({"seri": seri, "tarih": o["date"], "deger": float(o["value"])})
+            except (ValueError, KeyError):
+                continue
+        s.upsert_toplu("makro", satirlar, ["seri", "tarih"])
+        n += len(satirlar)
     return n
 
 
+def kur_tablosu(s: Store) -> dict[str, dict[str, float]]:
+    """{para birimi: {"YYYY-MM": 1 birimin USD karşılığı}} (aylık ortalama)."""
+    sonuc: dict[str, dict[str, float]] = {}
+    for pb, (seri, ters) in KUR_SERILERI.items():
+        aylar = {}
+        for r in s.sorgu("SELECT tarih, deger FROM makro WHERE seri=?", (seri,)):
+            v = r["deger"]
+            if v and v > 0:
+                aylar[r["tarih"][:7]] = v if ters else 1.0 / v
+        if aylar:
+            sonuc[pb] = aylar
+    return sonuc
+
+
 def enflasyon_varsayimi(s: Store, a: dict) -> tuple[float, str]:
-    """Kullanıcının enflasyon varsayımı: varsayılan M2 büyümesi − reel büyüme (5 yıllık, yıllık bileşik)."""
+    """Kullanıcının enflasyon varsayımı: varsayılan M2 büyümesi − reel büyüme.
+
+    Pencere `enflasyon_yil` (varsayılan 10 yıl, yıllık bileşik): kısa dönem sapmaları
+    (ör. 2022-23'teki M2 daralması) varsayımı %1 tabanına itmesin diye uzun ortalama.
+    """
     d = a["degerleme"]
     if d["enflasyon_kaynagi"] == "elle":
         return d["enflasyon_elle"], "elle girildi"
@@ -181,15 +231,31 @@ def enflasyon_varsayimi(s: Store, a: dict) -> tuple[float, str]:
         if not bas or bas["deger"] <= 0:
             return None
         return (son["deger"] / bas["deger"]) ** (1 / yil) - 1
-    m2, gdp = cagr("M2SL"), cagr("GDPC1")
+    yil = int(d.get("enflasyon_yil") or 10)
+    m2, gdp = cagr("M2SL", yil), cagr("GDPC1", yil)
     if m2 is None or gdp is None:
         return d["enflasyon_elle"], "FRED verisi yok; elle değer kullanıldı"
     deger = max(0.01, min(0.08, m2 - gdp))
-    return deger, f"M2 %{m2 * 100:.1f} − reel büyüme %{gdp * 100:.1f}"
+    return deger, f"{yil} yıllık ort.: M2 %{m2 * 100:.1f} − reel büyüme %{gdp * 100:.1f}"
+
+
+def _altin_ons() -> float:
+    """Ücretsiz spot altın kaynakları sırayla denenir (biri çökerse diğeri)."""
+    hatalar = []
+    for url in ALTIN_KAYNAKLARI:
+        try:
+            d = ag.json_al(url, deneme=2)
+            if isinstance(d, dict) and d.get("price"):
+                return float(d["price"])
+            if isinstance(d, list) and d:   # Swissquote: bid/ask ortası
+                p = d[0]["spreadProfilePrices"][0]
+                return (float(p["bid"]) + float(p["ask"])) / 2
+        except Exception as e:
+            hatalar.append(f"{url.split('/')[2]}: {e}")
+    raise ag.AgHatasi("altın fiyatı alınamadı: " + " | ".join(hatalar))
 
 
 def altin_guncelle(s: Store) -> float:
-    d = ag.json_al(ALTIN_URL)
-    ons = float(d["price"])
+    ons = _altin_ons()
     s.upsert("altin", {"tarih": date.today().isoformat(), "ons_usd": ons, "gram_usd": ons / GRAM_ONS}, ["tarih"])
     return ons

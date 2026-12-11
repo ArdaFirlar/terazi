@@ -27,6 +27,7 @@ _ARALIK = {
     "api.stlouisfed.org": 0.6,
     "api.gold-api.com": 1.0,
     "api.github.com": 0.25,
+    "api.gdeltproject.org": 5.5,   # GDELT: 5 saniyede bir istek
 }
 _son_istek: dict[str, float] = {}
 _kilit = threading.Lock()
