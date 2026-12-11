@@ -23,8 +23,12 @@ KAVRAMLAR: dict[str, tuple[str, list[tuple[str, str]]]] = {
                                 ("us-gaap", "CostOfGoodsSold"), ("us-gaap", "CostOfServices")]),
     "brut_kar": ("akis", [("us-gaap", "GrossProfit")]),
     "faaliyet_kari": ("akis", [("us-gaap", "OperatingIncomeLoss")]),
-    "net_kar": ("akis", [("us-gaap", "NetIncomeLoss"), ("us-gaap", "ProfitLoss"),
-                         ("us-gaap", "NetIncomeLossAvailableToCommonStockholdersBasic")]),
+    # Karar 108: ana ortaklığa düşen kâr önce; ProfitLoss azınlık paylarını içerir (IBKR gibi Up-C yapılarında
+    # kârın ~%77'si azınlığa ait), yalnızca diğerleri yoksa kullanılır.
+    "net_kar": ("akis", [("us-gaap", "NetIncomeLoss"), ("us-gaap", "NetIncomeLossAvailableToCommonStockholdersBasic"),
+                         ("us-gaap", "ProfitLoss")]),
+    # Azınlık payları dahil toplam kâr: ana ortaklık payını (net_kar / net_kar_toplam) bulmak için
+    "net_kar_toplam": ("akis", [("us-gaap", "ProfitLoss")]),
     "vergi_oncesi": ("akis", [("us-gaap", "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"),
                               ("us-gaap", "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments")]),
     "vergi": ("akis", [("us-gaap", "IncomeTaxExpenseBenefit")]),
@@ -88,6 +92,7 @@ IFRS_KAVRAMLAR: dict[str, list[str]] = {
     "brut_kar": ["GrossProfit"],
     "faaliyet_kari": ["ProfitLossFromOperatingActivities"],
     "net_kar": ["ProfitLossAttributableToOwnersOfParent", "ProfitLoss"],
+    "net_kar_toplam": ["ProfitLoss"],
     "vergi_oncesi": ["ProfitLossBeforeTax"],
     "vergi": ["IncomeTaxExpenseContinuingOperations"],
     "faiz_gideri": ["InterestExpense", "FinanceCosts"],

@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from .. import ag, kuyruk as kq, ulid
 from ..store import simdi
-from . import belge, depo, haber, karne, okuma, planla, sema
+from . import belge, buyume, depo, haber, karne, okuma, planla, sema
 from .model import GUVENLIK_NOTU, Istemci, ModelHatasi, ModelKapali, belge_mesaji
 
 log = logging.getLogger("terazi.ai.isci")
@@ -111,6 +111,8 @@ class AIIsci:
             return self.haber_tara(int(y["cik"]), ist, int(y.get("gun", 7)))
         if t == "ai_sebep":
             return self.sebep(int(y["cik"]), ist)
+        if t == "ai_buyume":
+            return self.buyume_etiketle(int(y["cik"]), ist)
         if t == "ai_sohbet":
             return self.sohbet(y, ist)
         if t == "ai_test":
@@ -391,6 +393,33 @@ class AIIsci:
                 s.calistir("UPDATE haber SET ilgili=?, onem=?, ton=?, ozet=?, updated_at=? WHERE id=?",
                            (1 if h.get("ilgili") else 0, h.get("onem"), h.get("ton"), h.get("ozet"), t, haberler[n]["id"]))
         return sonuc
+
+    def buyume_etiketle(self, cik: int, ist: Istemci) -> str:
+        """İnce marjlı şirket: gelir büyümesi fiyat geçişi mi, hacim mi? (karar 105). Sonra şirket yeniden değerlenir."""
+        s = self.m.s
+        srk = s.tek("SELECT cik, ticker FROM sirket WHERE cik=?", (cik,))
+        if not srk:
+            return "şirket yok"
+        r = s.tek("SELECT accn, form, filed, ana_belge FROM ai_belge WHERE cik=? AND form IN ('10-K','10-KT','20-F','40-F') "
+                  "ORDER BY filed DESC LIMIT 1", (cik,))
+        if not r:
+            tum = planla.beyan_listesi(cik, (date.today() - timedelta(days=550)).isoformat())
+            r = next((b for b in sorted(tum, key=lambda x: x["filed"], reverse=True) if b["form"] in planla.YILLIK_FORMLAR), None)
+        if not r:
+            s.upsert("ai_buyume", {"cik": cik, "etiket": "belirsiz", "gerekce": "Son 18 ayda yıllık rapor yok.",
+                                   "model": MODEL_ADI}, ["cik"])
+            return "yıllık rapor yok"
+        self._su_an({**srk, "ad": (s.tek("SELECT ad FROM sirket WHERE cik=?", (cik,)) or {}).get("ad")}, r, "buyume")
+        metin = belge.getir(cik, r["accn"], r["form"], r["ana_belge"])
+        sonuc, o = buyume.etiketle(ist, metin, r["form"], srk["ticker"], r["filed"])
+        s.upsert("ai_buyume", {"cik": cik, "accn": r["accn"], "filed": r["filed"], "etiket": sonuc["etiket"],
+                               "gerekce": (sonuc.get("gerekce") or "")[:600], "alinti": (sonuc.get("alinti") or "")[:400],
+                               "hacim_degisimi": sonuc.get("hacim_degisimi"),
+                               "hacim_alinti": (sonuc.get("hacim_alinti") or "")[:400] if sonuc.get("hacim_degisimi") is not None else "",
+                               "model": MODEL_ADI}, ["cik"])
+        self.m.q.ekle("degerle", {"cik": cik}, kq.ONCELIK_NORMAL, f"Yeniden değerle {srk['ticker']}", tekil=f"degerle:{cik}")
+        h = sonuc.get("hacim_degisimi")
+        return f"{srk['ticker']}: {sonuc['etiket']}" + (f", hacim %{h * 100:+.1f}" if h is not None else "") + f" ({o['sure']:.0f} sn)"
 
     def sebep(self, cik: int, ist: Istemci) -> str:
         s = self.m.s

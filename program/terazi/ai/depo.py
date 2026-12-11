@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS ai_olcum (
   id TEXT PRIMARY KEY, tarih TEXT, ayar TEXT, girdi_hizi REAL, cikti_hizi REAL, toplam_hiz REAL,
   paralel INTEGER, notlar TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ai_buyume (
+  id TEXT NOT NULL, cik INTEGER PRIMARY KEY, accn TEXT, filed TEXT, etiket TEXT, gerekce TEXT, alinti TEXT,
+  hacim_degisimi REAL, hacim_alinti TEXT, model TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 """
 
 

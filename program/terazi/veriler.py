@@ -408,6 +408,11 @@ def ilk_okuma(m) -> dict:
     biten_sirket = s.tek("SELECT COUNT(*) n FROM ai_profil p WHERE NOT EXISTS "
                          "(SELECT 1 FROM ai_belge b WHERE b.cik=p.cik AND b.durum='bekliyor')")["n"]
     planli_sirket = s.tek("SELECT COUNT(DISTINCT cik) n FROM ai_belge")["n"]
+    # Hareket göstergesi (karar 106): sayaçlar yalnızca belge okununca değişir; profil ve büyüme türü işleri sayılmaz
+    from datetime import datetime as _dt, timedelta as _tdl, timezone as _tz
+    bir_saat = (_dt.now(_tz.utc) - _tdl(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    son_saat_belge = s.tek("SELECT COUNT(*) n FROM ai_belge WHERE durum='okundu' AND okundu_at >= ?", (bir_saat,))["n"]
+    son_belge_at = (s.tek("SELECT MAX(okundu_at) t FROM ai_belge WHERE durum='okundu'") or {}).get("t")
     toplam_sirket = plan.get("sirket") or s.tek("SELECT COUNT(*) n FROM degerleme")["n"]
     son = s.sorgu("SELECT sure, girdi_token, cikti_token FROM ai_belge WHERE durum='okundu' AND sure > 0 "
                   "ORDER BY okundu_at DESC LIMIT 300")
@@ -435,6 +440,7 @@ def ilk_okuma(m) -> dict:
     su_an = getattr(getattr(m, "ai", None), "su_an", None)
     return {
         "planlandi": plan.get("planlandi"), "toplam_sirket": toplam_sirket, "biten_sirket": biten_sirket,
+        "baslanan_sirket": planli_sirket, "son_saat_belge": son_saat_belge, "son_belge_at": son_belge_at,
         "aday": plan.get("aday"), "belge": belge, "okundu": okundu, "kalan_belge": round(kalan_belge),
         "yuzde": (okundu + belge.get("atlandi", 0)) / toplam_belge if toplam_belge else 0,
         "sn_belge": _yuvarla(sn_belge, 1), "token_sn": _yuvarla(tok_sn, 1), "hiz_kaynagi": kaynak,
@@ -521,3 +527,56 @@ def raporlar(m) -> list[dict]:
         return []
     return m.s.sorgu("SELECT n.ticker t, s.ad a, s.sektor s, n.kelime, n.updated_at tarih FROM ai_not n "
                      "JOIN sirket s ON s.cik=n.cik ORDER BY n.updated_at DESC LIMIT 500")
+
+
+# ---------------------------------------------------------------------------
+# Kaynak (karar 107): her seri değerinin XBRL kavramı, beyanı ve SEC doğrulama bağlantıları. MCP'nin doğrulama
+# araçları bunu kullanır.
+def kaynak(m, ticker: str, metrik_adi: str, siklik: str = "yillik", son: int = 12) -> dict | None:
+    srk = _sirket(m, ticker)
+    if not srk:
+        return None
+    if metrik_adi not in metrik.KAVRAMLAR:
+        return {"hata": "bilinmeyen metrik", "metrikler": list(metrik.KAVRAMLAR)}
+    cik = srk["cik"]
+    satirlar, _ = sec.sirket_verisi(cik)
+    meta = {}
+    try:
+        mp = sec.meta_yolu(cik)
+        if mp.exists():
+            meta = json.loads(mp.read_text(encoding="utf-8"))
+    except Exception:
+        meta = {}
+    taks = {k: t for t, k in metrik.KAVRAMLAR[metrik_adi][1]}
+    for k in metrik.IFRS_KAVRAMLAR.get(metrik_adi, []):
+        taks.setdefault(k, "ifrs-full")
+    sr = metrik.seriler(satirlar)
+    seri = (sr.get(metrik_adi) or {}).get(siklik) or []
+    aday = [r for r in satirlar if r["metrik"] == metrik_adi]
+    noktalar = []
+    for p in seri[-son:]:
+        es = [r for r in aday if r["bitis"] == p["bitis"] and abs((r["deger"] or 0) - p["deger"]) <= 1e-6 * max(1.0, abs(p["deger"]))]
+        es.sort(key=lambda r: (r["oncelik"], r["beyan"]), reverse=False)
+        secilen = None
+        if es:
+            en_iyi = min(r["oncelik"] for r in es)
+            secilen = max((r for r in es if r["oncelik"] == en_iyi), key=lambda r: r["beyan"])
+        n = {"donem": p["donem"], "bitis": p["bitis"], "deger": p["deger"], "turetilmis": p.get("turetilmis", False),
+             "ilk_beyan": p.get("ilk_beyan")}
+        if secilen:
+            accn = secilen["accn"]
+            t = taks.get(secilen["kavram"], "us-gaap" if secilen["kavram"] not in ("EntityCommonStockSharesOutstanding",) else "dei")
+            n.update({"kavram": secilen["kavram"], "taksonomi": t, "accn": accn, "form": secilen["form"],
+                      "beyan": secilen["beyan"], "baslangic": secilen.get("baslangic"), "fy": secilen.get("fy"),
+                      "fp": secilen.get("fp"), "frame": secilen.get("frame"),
+                      "beyan_url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accn.replace('-', '')}/{accn}-index.htm" if accn else None,
+                      "kavram_url": f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/{t}/{secilen['kavram']}.json"})
+        elif p.get("turetilmis"):
+            n["not"] = "türetilmiş değer (ör. Ç4 = yıllık − ilk üç çeyrek); doğrudan bir beyanda yok"
+        noktalar.append(n)
+    return {"ticker": srk["ticker"], "cik": cik, "metrik": metrik_adi, "siklik": siklik,
+            "para_birimi": meta.get("pb") or "USD", "adr_orani": meta.get("adr"),
+            "gelir_kavrami": meta.get("gelir_kavrami"), "meta": {k: v for k, v in meta.items() if k not in ("kavramlar",)},
+            "not": ("Değerler dolara çevrilmiş olabilir (para_birimi USD değilse SEC'teki ham değer yerel para birimindedir); "
+                    "hisse sayıları ve HBK ADR oranına göre düzeltilmiş olabilir."),
+            "noktalar": noktalar}

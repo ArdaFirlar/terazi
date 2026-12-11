@@ -52,6 +52,17 @@ def hisse_sayisi(sr: dict) -> float | None:
     return secim
 
 
+def ana_ortak_payi(sr: dict) -> float | None:
+    """Son 5 yılın medyan (ana ortaklık kârı / azınlık dahil toplam kâr). Belirgin değilse None."""
+    ana, top = _yillik_harita(sr, "net_kar"), _yillik_harita(sr, "net_kar_toplam")
+    oranlar = [ana[y] / top[y] for y in sorted(top)[-5:] if y in ana and top[y] > 0 and ana[y] > 0
+               and ana[y] <= top[y] * 1.02]
+    if len(oranlar) < 2:
+        return None
+    p = st.median(oranlar)
+    return p if 0.05 <= p < 0.97 else None
+
+
 def _gun_farki(a: str, b: str) -> int:
     try:
         return abs((date.fromisoformat(b[:10]) - date.fromisoformat(a[:10])).days)
@@ -74,7 +85,7 @@ def dcf(fcf0: float, g: float, r: float, g_t: float, yil: int = 10) -> float:
 
 
 def hesapla(sr: dict, fiyat: float | None, ayar: dict, enflasyon: float, deger_turu: str = "Normal",
-            sektor_medyan: dict | None = None) -> dict:
+            sektor_medyan: dict | None = None, buyume_bilgi: dict | None = None) -> dict:
     """Bir şirketin değer aralığı ve ilgili göstergeleri."""
     d = ayar["degerleme"]
     r = enflasyon + d["hedef_reel_getiri"]
@@ -105,6 +116,16 @@ def hesapla(sr: dict, fiyat: float | None, ayar: dict, enflasyon: float, deger_t
     fn_ttm = metrik.ttm(sr, "faaliyet_nakdi")
     if fn_ttm is not None:
         fcf_ttm = fn_ttm - (metrik.ttm(sr, "yatirim_harcamasi") or 0.0) - (metrik.ttm(sr, "hisse_bazli_odeme") or 0.0)
+    # Ana ortaklık payı (karar 108): nakit akışı tablosu azınlık paylarını da kapsar; hisse sayısı yalnızca ana
+    # ortaklığın hisseleri. Pay belirginse (%97 altı) SNA bu oranla küçültülür (IBKR: ~%23).
+    pay = ana_ortak_payi(sr)
+    if pay is not None:
+        marjlar = [m * pay for m in marjlar]
+        sonuc["fcf_marjlari"] = marjlar
+        if fcf_ttm is not None:
+            fcf_ttm *= pay
+        sonuc["ana_ortak_payi"] = pay
+        sonuc["aciklama"].append(f"Azınlık payı var: nakit akışının ana ortaklığa düşen kısmı %{pay * 100:.0f} alındı.")
     sonuc["fcf_ttm"] = fcf_ttm
 
     # --- büyüme: gelirin 5 yıllık bileşik büyümesi ---
@@ -148,27 +169,47 @@ def hesapla(sr: dict, fiyat: float | None, ayar: dict, enflasyon: float, deger_t
         sonuc["aciklama"].append("Normalleştirilmiş serbest nakit akışı negatif: spekülatif.")
         return _carpanlar(sr, fiyat, hisse, sonuc, sektor_medyan)
 
-    # İnce marjlı aracılar/tüccarlar (karar 102): gelir büyümesi çoğunlukla fiyat geçişidir (Gold.com: metal fiyatları
-    # 5 yılda geliri 3,4 katına çıkardı, SNA marjı ~%0,5). Medyan SNA marjı ve net marj eşiğin altındaysa büyüme
-    # enflasyonla sınırlanır.
+    # İnce marjlı aracılar/tüccarlar (karar 102, 105): medyan SNA marjı ve net marj eşiğin altındaysa gelir büyümesinin
+    # kaynağına bakılır. buyume_bilgi = {"tur": fiyat_gecisli|hacim|None, "kaynak": model|sektör, "hacim": son yılın
+    # hacim değişimi ya da None, "alinti": ...}. Hacim → kural uygulanmaz; fiyat geçişi → büyüme ≤ enflasyon (+ belgede
+    # yazıyorsa son yılın hacim artışı); bilgi yoksa → büyüme ≤ enflasyon (Gold.com: metal fiyatları geliri 3,4 kat artırdı).
+    # Ölçüt hisse bazlı ödeme ÖNCESİ SNA marjı (karar 106): SBC'si yüksek yazılımcılar (Atlassian, Zscaler) ince marjlı
+    # görünmesin; ince marj, tüccar/dağıtıcıların düşük brüt marjından gelir, hisse bazlı ödemeden değil.
     esik = d.get("ince_marj_esik", 0.0) or 0.0
     if esik > 0 and g0 > enflasyon:
         net_y = _yillik_harita(sr, "net_kar")
         net_marj = [net_y[y] / gelir[y] for y in son_yillar if y in net_y and gelir[y] > 0]
-        if net_marj and m_baz < esik and st.median(net_marj) < esik:
-            sonuc["aciklama"].append(f"İnce marjlı (medyan SNA marjı %{m_baz * 100:.1f}, net marj "
-                                     f"%{st.median(net_marj) * 100:.1f}): gelir büyümesi fiyat geçişi sayıldı, "
-                                     f"büyüme %{g0 * 100:.0f} yerine enflasyonla (%{enflasyon * 100:.1f}) sınırlandı.")
-            g0 = enflasyon
-            sonuc["buyume"] = g0
+        sbc_oncesi = st.median([(fn[y] - yh.get(y, 0.0)) / gelir[y] for y in son_yillar])
+        if net_marj and sbc_oncesi < esik and st.median(net_marj) < esik:
             sonuc["ince_marj"] = 1
+            bb = buyume_bilgi or {}
+            tur, kaynak = bb.get("tur"), bb.get("kaynak") or ""
+            marj_metni = f"İnce marjlı (medyan SNA marjı %{sbc_oncesi * 100:.1f}, net marj %{st.median(net_marj) * 100:.1f})"
+            alinti = f' Belge: "{bb["alinti"][:160]}"' if bb.get("alinti") else ""
+            if tur == "hacim":
+                sonuc["aciklama"].append(f"{marj_metni}, ama gelir büyümesi hacim kaynaklı ({kaynak}): büyüme "
+                                         f"%{g0 * 100:.0f} korundu.{alinti}")
+            else:
+                ust = enflasyon
+                h = bb.get("hacim") if tur == "fiyat_gecisli" else None
+                if h is not None and h > 0:
+                    ust = enflasyon + h
+                yeni_g = min(g0, ust)
+                neden = (f"gelir büyümesi fiyat geçişi ({kaynak})" if tur == "fiyat_gecisli"
+                         else "büyüme kaynağı bilinmiyor (sektör/model bilgisi yok), fiyat geçişi sayıldı")
+                ek = f" + son yılın hacim artışı %{h * 100:.1f}" if h is not None and h > 0 else ""
+                sonuc["aciklama"].append(f"{marj_metni}: {neden}; büyüme %{g0 * 100:.0f} yerine enflasyonla"
+                                         f"{ek} (%{yeni_g * 100:.1f}) sınırlandı.{alinti}")
+                g0 = yeni_g
+                sonuc["buyume"] = g0
     g_kotu = g0 * d["kotu_carpan"] - d["kotu_eksi"]
     g_iyi = g0 * d["iyi_carpan"] if g0 > 0 else g0 * 0.5 + 0.02
     yil = d["dcf_yil"]
 
     def hisse_basi(marj, g):
         ev = dcf(gelir_ttm * max(marj, 0.0), g, r, g_t, yil)
-        return (ev + nakit - borc) / hisse if hisse else None
+        k = pay if pay is not None else 1.0   # bilanço da konsolide: nakit/borcun ana ortaklık payı
+        return (ev + (nakit - borc) * k) / hisse if hisse else None
 
     if not hisse:
         sonuc["aciklama"].append("Hisse sayısı bulunamadı.")

@@ -220,6 +220,9 @@ class Sunucu:
                             d = veriler.sirket_ai(m, t)
                         elif parca[2] == "not":
                             d = veriler.tanitim_notu(m, t)
+                        elif parca[2] == "kaynak":
+                            d = veriler.kaynak(m, t, q.get("metrik", "gelir"), q.get("siklik", "yillik"),
+                                               int(q.get("son", 12)))
                         else:
                             d = None
                         return self._json(d) if d is not None else self._json({"hata": "bulunamadı"}, 404)

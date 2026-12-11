@@ -105,7 +105,7 @@ VARSAYILAN = {
         "kotu_eksi": 0.02,
         "iyi_carpan": 1.25,
         "carpan_agirligi": 0.0,      # baz değerde çarpanların payı (0 = yalnızca DCF)
-        "ince_marj_esik": 0.02,      # medyan SNA ve net marj bunun altındaysa büyüme ≤ enflasyon (0 = kapalı; karar 102)
+        "ince_marj_esik": 0.02,      # medyan SNA (hisse bazlı ödeme öncesi) ve net marj bunun altındaysa büyüme kaynağına bakılır (0 = kapalı; karar 102, 105, 106)
     },
     "agirliklar": {
         "saglamlik": 1.0,
@@ -134,6 +134,7 @@ VARSAYILAN = {
         "ek_argumanlar": "-c 32768 --jinja -np 1 --load-mode none",   # GPU/CPU dağılımı: llama.cpp auto-fit
     },
     "ai": {
+        "buyume_etiketi": True,     # ince marjlılarda modele büyüme türünü sor (karar 105)
         "okuma_yil": 3,              # herkes: son 3 yıl (10-K, 10-Q, sonuç bültenleri)
         "aday_yil_sinir": 10,        # adaylar: mevcut CEO'nun dönemi, en fazla 10 yıl (10-K + bültenler)
         "aday_x_min": 0.0,           # aday: güvenlik ≥ bu ve beklenen getiri ekseni ≥ aday_y_min (ya da AL sinyali)
@@ -213,7 +214,9 @@ def degerleme_turu(sic) -> str:
         return "Normal"
     if s == 6798:
         return "REIT"
-    if 6000 <= s <= 6199 or 6300 <= s <= 6411:
+    # 6211 menkul kıymet aracıları (IBKR, SCHW, GS, MS): faaliyet nakdi müşteri bakiyelerini içerir, SNA
+    # anlamsız → ROE modeli (karar 108). 6221 çoğunlukla emtia/kripto fonu, eklenmedi.
+    if 6000 <= s <= 6199 or 6300 <= s <= 6411 or s == 6211:
         return "Banka/sigorta"
     if 1000 <= s <= 1099 or 1311 <= s <= 1389 or s in (2911, 1221, 1222, 3310, 3312, 3330, 3334):
         return "Emtia"

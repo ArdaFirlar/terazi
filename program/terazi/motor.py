@@ -29,7 +29,7 @@ log = logging.getLogger("terazi.motor")
 # 4: gelir kavramı şirket geçmişindeki ikili karşılaştırmayla seçiliyor; IFRS gelir kalemleri (karar 97).
 # 5: 20-F/40-F kapağından hisse sayısı (karar 99); CLP, ILS, RUB, IDR, PLN, CZK, HUF, ISK, COP, PEN, PHP kurları (karar 101).
 # 6: XBRL'li 6-K olguları da alınıyor (karar 104).
-FACTS_SURUMU = 6
+FACTS_SURUMU = 7  # 7: net_kar önceliği + net_kar_toplam, değer türü yenileme (karar 108)
 
 KURULUM_ADIMLARI = [
     ("sec_tickers", "SEC ticker listesi"),
@@ -224,6 +224,11 @@ class Motor:
             from . import yabanci
             return yabanci.hazirla(self, il)
         if t == "facts_yeniden":
+            # değer türü kuralı değişmiş olabilir (karar 108): SIC'ten yeniden hesapla
+            for r_ in self.s.sorgu("SELECT cik, sic, deger_turu FROM sirket"):
+                yeni_tur = ayar.degerleme_turu(r_["sic"])
+                if yeni_tur != r_["deger_turu"]:
+                    self.s.calistir("UPDATE sirket SET deger_turu=? WHERE cik=?", (yeni_tur, r_["cik"]))
             n_zip, n_api = sec.facts_yeniden(self.s, {r["cik"] for r in sec.evren(self.s, a)}, lambda o, m: il(o * 0.6, m))
             self.durum_yaz("facts_surumu", FACTS_SURUMU)
             n = self.degerle_hepsi(lambda o, m: il(0.6 + o * 0.38, m))
@@ -343,8 +348,16 @@ class Motor:
             "karne": {r["cik"]: r for r in self.s.sorgu("SELECT cik, olculen, skor, ozet FROM ai_karne WHERE olculen >= 3")},
             "ai_dikkat": self._ai_dikkat(),
             "kapak": self._kapak_hisseleri(),
+            "buyume": self._buyume_etiketleri(),
             "bugun": date.today().isoformat(),
         }
+
+    def _buyume_etiketleri(self) -> dict[int, dict]:
+        """Modelin büyüme türü etiketleri (karar 105); belirsizler de var (yeniden sorulmasın diye)."""
+        try:
+            return {r["cik"]: r for r in self.s.sorgu("SELECT cik, etiket, alinti, hacim_degisimi FROM ai_buyume")}
+        except Exception:
+            return {}
 
     def _kapak_hisseleri(self) -> dict[int, tuple[float, str]]:
         """Yabancıların 20-F/40-F kapağındaki dolaşımdaki hisse (ADS cinsinden) ve dönem sonu (karar 99)."""
@@ -376,7 +389,12 @@ class Motor:
         f = ctx["fiyatlar"].get(ticker)
         fiyat = f["kapanis"] if f else None
         tur = sirket.get("deger_turu") or "Normal"
-        dg = degerleme.hesapla(sr, fiyat, a, ctx["enflasyon"], tur, ctx["sektor_medyan"].get(sirket.get("sektor") or ""))
+        dg = degerleme.hesapla(sr, fiyat, a, ctx["enflasyon"], tur, ctx["sektor_medyan"].get(sirket.get("sektor") or ""),
+                               _buyume_bilgisi(ctx.get("buyume", {}).get(cik), sirket.get("sic")))
+        # İnce marjlıysa ve model henüz bakmadıysa büyüme türünü sor (karar 105); ilk okumadan önce gelir
+        if dg.get("ince_marj") and cik not in ctx.get("buyume", {}) and ctx["a"].get("ai", {}).get("buyume_etiketi", True):
+            self.q.ekle("ai_buyume", {"cik": cik, "ticker": ticker}, kq.ONCELIK_NORMAL - 5, f"Büyüme türü: {ticker}",
+                        model_gerekli=True, tekil=f"ai_buyume:{cik}")
         # filtre: penny / küçük şirket
         neden = None
         if not fiyat:
@@ -662,6 +680,16 @@ class Motor:
             bekleyen = self.s.tek("SELECT COUNT(*) n FROM is_kuyrugu WHERE durum='bekliyor' AND model_gerekli=1")["n"]
             self.bildir("hatirlatma", f"Model {int(kapali.total_seconds() // 3600)} saattir kapalı",
                         f"{bekleyen} AI işi bekliyor.", os_bildirimi=True, tekrar_engel="model_kapali")
+
+
+def _buyume_bilgisi(etiket: dict | None, sic) -> dict:
+    """Modelin doğrulanmış etiketi > SIC varsayılanı > bilgi yok (karar 105)."""
+    from .ai import buyume
+    if etiket and etiket.get("etiket") in ("fiyat_gecisli", "hacim"):
+        return {"tur": etiket["etiket"], "kaynak": "model", "hacim": etiket.get("hacim_degisimi"),
+                "alinti": etiket.get("alinti") or ""}
+    tur = buyume.sic_turu(sic)
+    return {"tur": tur, "kaynak": f"sektör kodu {sic}" if tur else "", "hacim": None, "alinti": ""}
 
 
 def _kapak_ekle(sr: dict, kayit: tuple[float, str] | None) -> None:

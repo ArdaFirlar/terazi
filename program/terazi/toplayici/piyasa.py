@@ -173,14 +173,34 @@ def fiyat_istatistik() -> dict[str, dict]:
     return {r["ticker"]: r for r in pl.read_parquet(p).iter_rows(named=True)}
 
 
+_GECMIS_KILIT = __import__("threading").Lock()
+_GECMIS_ONBELLEK: dict = {}
+
+
 def fiyat_gecmisi(ticker: str, gun_sayisi: int = 800) -> list[tuple[str, float]]:
+    # Not (karar 108): çok dosyalı scan_parquet API iş parçacığında yerel çökme
+    # (access violation) yaptı; dosyalar kilit altında tek tek okunur, sonuç önbelleğe alınır.
     import polars as pl
     gunler = [g for g in mevcut_gunler() if g >= date.today() - timedelta(days=gun_sayisi)]
     if not gunler:
         return []
-    df = (pl.scan_parquet([str(gun_dosyasi(g)) for g in gunler], include_file_paths="yol")
-          .filter(pl.col("ticker") == ticker).select(["yol", "kapanis"]).collect())
-    return sorted((Path(r["yol"]).stem, r["kapanis"]) for r in df.iter_rows(named=True))
+    anahtar = (ticker, gun_sayisi, max(gunler))
+    with _GECMIS_KILIT:
+        if anahtar in _GECMIS_ONBELLEK:
+            return _GECMIS_ONBELLEK[anahtar]
+        sonuc = []
+        for g in sorted(gunler):
+            try:
+                df = pl.read_parquet(gun_dosyasi(g), columns=["ticker", "kapanis"])
+            except Exception:
+                continue
+            k = df.filter(pl.col("ticker") == ticker)["kapanis"]
+            if len(k):
+                sonuc.append((Path(gun_dosyasi(g)).stem, k[0]))
+        if len(_GECMIS_ONBELLEK) > 200:
+            _GECMIS_ONBELLEK.clear()
+        _GECMIS_ONBELLEK[anahtar] = sonuc
+        return sonuc
 
 
 # ---------------------------------------------------------------------------
