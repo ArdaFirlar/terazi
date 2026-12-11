@@ -28,7 +28,8 @@ log = logging.getLogger("terazi.motor")
 # 3: companyfacts'te eksik beyanlar XBRL örneğinden; USD'ye geçen şirketler; ADR deseni genişledi (karar 94-96).
 # 4: gelir kavramı şirket geçmişindeki ikili karşılaştırmayla seçiliyor; IFRS gelir kalemleri (karar 97).
 # 5: 20-F/40-F kapağından hisse sayısı (karar 99); CLP, ILS, RUB, IDR, PLN, CZK, HUF, ISK, COP, PEN, PHP kurları (karar 101).
-FACTS_SURUMU = 5
+# 6: XBRL'li 6-K olguları da alınıyor (karar 104).
+FACTS_SURUMU = 6
 
 KURULUM_ADIMLARI = [
     ("sec_tickers", "SEC ticker listesi"),

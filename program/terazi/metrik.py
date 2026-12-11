@@ -126,7 +126,9 @@ for _m, _liste in IFRS_KAVRAMLAR.items():
 GELIR_SON_CARE = {("us-gaap", "InterestAndDividendIncomeOperating"), ("ifrs-full", "RevenueAndOperatingIncome")}
 
 DENETCI_KAVRAMI = ("dei", "AuditorName")
-FORMLAR = {"10-K", "10-Q", "10-K/A", "10-Q/A", "10-KT", "20-F", "20-F/A", "40-F", "40-F/A"}
+# 6-K: bazı yabancılar (Canadian National) finansal tablolarını XBRL'li 6-K ile verir; diğerlerinde çeyreklik veri
+# ekler (karar 104)
+FORMLAR = {"10-K", "10-Q", "10-K/A", "10-Q/A", "10-KT", "20-F", "20-F/A", "40-F", "40-F/A", "6-K", "6-K/A"}
 _HISSE_METRIK = {"hisse_sayisi", "dolasimdaki_hisse"}
 
 
