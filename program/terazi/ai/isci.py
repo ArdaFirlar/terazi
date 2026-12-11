@@ -453,7 +453,8 @@ class AIIsci:
 # 4: yatırım harcaması/serbest nakit akışı etiket düzeltmesi, aynı belgede tekrar eden hedeflerin ayıklanması
 SUZGEC_SURUMU = 4
 # 2: MD&A'yı başlıktan bulma (Morgan Stanley), EX-13 (Wells Fargo), atıf kalıbı (Exxon); 20-F/40-F/6-K
-BELGE_SURUMU = 2
+# 3: eki olmayan 8-K'larda ana belgedeki Madde 2.02 (EOG; karar 98)
+BELGE_SURUMU = 3
 # Eski komutla okunmuş belgeler (ilk okuma 11 Aralık 2026 02:38'de yeni komutla başladı): kullanıcı onayıyla yeniden okunur
 ESKI_KOMUT_SONU = "2026-12-10T23:38:00Z"
 
@@ -482,8 +483,17 @@ def belge_yenile(m) -> str:
         s.calistir("UPDATE ai_profil SET accn=NULL WHERE cik=?", (cik,))
     for cik, ticker in sirketler.items():
         _sirket_isi(m, cik, ticker, f"Yeniden oku: {ticker}")
+    # 8-K'da ek yok diye atlananlar (karar 98): profil etkilenmez, yalnızca belge yeniden denenir
+    ek_yok = {r["cik"]: r["ticker"] for r in s.sorgu(
+        "SELECT DISTINCT cik, ticker FROM ai_belge WHERE durum='atlandi' AND mesaj LIKE '%EX-99 sonuç bülteni yok%'")}
+    n3 = s.calistir("UPDATE ai_belge SET durum='bekliyor', mesaj='yeniden okunacak (8-K Madde 2.02)', updated_at=? "
+                    "WHERE durum='atlandi' AND mesaj LIKE '%EX-99 sonuç bülteni yok%'", (t,))
+    for cik, ticker in ek_yok.items():
+        if cik not in sirketler:
+            _sirket_isi(m, cik, ticker, f"Yeniden oku: {ticker}")
     m.durum_yaz("ai_belge_surumu", BELGE_SURUMU)
-    return f"{n1} atlanmış ve {n2} eski komutla okunmuş belge yeniden sırada ({len(sirketler)} şirket)"
+    return (f"{n1} atlanmış, {n2} eski komutla okunmuş ve {n3} eksiz 8-K yeniden sırada "
+            f"({len(set(sirketler) | set(ek_yok))} şirket)")
 
 
 def yeniden_oku(m, cik: int) -> str:

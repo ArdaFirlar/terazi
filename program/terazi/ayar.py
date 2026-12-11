@@ -105,6 +105,7 @@ VARSAYILAN = {
         "kotu_eksi": 0.02,
         "iyi_carpan": 1.25,
         "carpan_agirligi": 0.0,      # baz değerde çarpanların payı (0 = yalnızca DCF)
+        "ince_marj_esik": 0.02,      # medyan SNA ve net marj bunun altındaysa büyüme ≤ enflasyon (0 = kapalı; karar 102)
     },
     "agirliklar": {
         "saglamlik": 1.0,

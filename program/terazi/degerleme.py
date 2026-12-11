@@ -148,6 +148,20 @@ def hesapla(sr: dict, fiyat: float | None, ayar: dict, enflasyon: float, deger_t
         sonuc["aciklama"].append("Normalleştirilmiş serbest nakit akışı negatif: spekülatif.")
         return _carpanlar(sr, fiyat, hisse, sonuc, sektor_medyan)
 
+    # İnce marjlı aracılar/tüccarlar (karar 102): gelir büyümesi çoğunlukla fiyat geçişidir (Gold.com: metal fiyatları
+    # 5 yılda geliri 3,4 katına çıkardı, SNA marjı ~%0,5). Medyan SNA marjı ve net marj eşiğin altındaysa büyüme
+    # enflasyonla sınırlanır.
+    esik = d.get("ince_marj_esik", 0.0) or 0.0
+    if esik > 0 and g0 > enflasyon:
+        net_y = _yillik_harita(sr, "net_kar")
+        net_marj = [net_y[y] / gelir[y] for y in son_yillar if y in net_y and gelir[y] > 0]
+        if net_marj and m_baz < esik and st.median(net_marj) < esik:
+            sonuc["aciklama"].append(f"İnce marjlı (medyan SNA marjı %{m_baz * 100:.1f}, net marj "
+                                     f"%{st.median(net_marj) * 100:.1f}): gelir büyümesi fiyat geçişi sayıldı, "
+                                     f"büyüme %{g0 * 100:.0f} yerine enflasyonla (%{enflasyon * 100:.1f}) sınırlandı.")
+            g0 = enflasyon
+            sonuc["buyume"] = g0
+            sonuc["ince_marj"] = 1
     g_kotu = g0 * d["kotu_carpan"] - d["kotu_eksi"]
     g_iyi = g0 * d["iyi_carpan"] if g0 > 0 else g0 * 0.5 + 0.02
     yil = d["dcf_yil"]

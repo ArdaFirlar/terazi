@@ -65,6 +65,56 @@ def adr_orani(metin: str) -> tuple[float | None, str]:
 
 
 # ---------------------------------------------------------------------------
+# Kapaktaki dolaşımdaki hisse sayısı (karar 99). 20-F/40-F kapağı her sınıfın dönem sonu hisse sayısını yazmak
+# zorunda; çok sınıflı yabancılar (Baidu, Itaú, Bradesco, Televisa) dei kapak sayısını boyutsuz etiketlemiyor,
+# IFRS hisse sayıları da kimi zaman ölçek hatalı (VALE'nin ağırlıklı ortalaması 1000'de bir).
+_KAPAK_BAS = re.compile(r"(?i)number of (?:the )?outstanding shares of each (?:of the (?:issuer|registrant)['’]s )?class(?:es)?")
+_KAPAK_SON = re.compile(r"(?i)indicate by check mark|well[- ]known seasoned issuer")
+_BUYUK_SAYI = re.compile(r"(?<![\d.,])\d{1,3}(?:(?:,\d{3})+|(?:\.\d{3}){2,}|(?: \d{3})+)(?![\d,]\d)")
+_TOPLAM_CUMLE = re.compile(r"(?i)represents? a total of[^.]*\.")
+
+
+def _tam_sayi(s: str) -> float:
+    return float(re.sub(r"[ ,.]", "", s))
+
+
+def kapak_hisse(metin: str) -> tuple[float | None, str]:
+    """(kapaktaki tüm sınıfların dolaşımdaki toplam adi hissesi, alıntı). Bulunamazsa (None, '').
+
+    - Parantez içi notlar atılır ("including 355,369,125 shares in the form of ADSs").
+    - Birim yapısında (FMX: "BD Units", "B Units") yalnızca birim sayıları toplanır; ADR oranı da birim cinsindendir.
+    - Bir sayı diğerlerinin toplamına eşitse (toplam + kırılım birlikte yazılmışsa) yalnızca o alınır.
+    - 1 milyonun altındaki sayılar (altın hisse, küçük imtiyazlılar) sayılmaz."""
+    duz = re.sub(r"\s+", " ", metin[:200_000])
+    m = _KAPAK_BAS.search(duz)
+    if not m:
+        return None, ""
+    son = _KAPAK_SON.search(duz, m.end())
+    bolum = duz[m.end(): son.start() if son and son.start() - m.end() < 1500 else m.end() + 900]
+    alinti = bolum.strip()[:300]
+    bolum = re.sub(r"\([^)]{0,200}\)", " ", bolum)
+    birimli = re.search(r"(?i)\d\s+[a-z-]{0,6}\s*units?\b", bolum)
+    if birimli:
+        bolum = _TOPLAM_CUMLE.sub(" ", bolum)
+    sayilar = []
+    for s in _BUYUK_SAYI.finditer(bolum):
+        v = _tam_sayi(s.group(0))
+        if v < 1e6:
+            continue
+        sonrasi = bolum[s.end(): s.end() + 25].lower()
+        if birimli and "unit" not in sonrasi:
+            continue
+        sayilar.append(v)
+    if not sayilar:
+        return None, ""
+    en = max(sayilar)
+    digerleri = sum(sayilar) - en
+    if len(sayilar) > 2 and abs(digerleri - en) <= en * 0.005:
+        return en, alinti
+    return sum(sayilar), alinti
+
+
+# ---------------------------------------------------------------------------
 def yabancilar(s) -> list[dict]:
     """Son finansal beyanı 20-F ya da 40-F olan, taranan şirketler."""
     return s.sorgu("SELECT cik, ticker, son_beyan_formu FROM sirket WHERE durum != 'listeden_cikti' "
@@ -73,7 +123,7 @@ def yabancilar(s) -> list[dict]:
 
 def hazirla(m, il=None) -> str:
     """Yabancı ihraççıların son 20-F/40-F'ini indirir (metin önbelleğe girer; okuma ve profil de kullanır)
-    ve kapaktan ADR oranını çıkarır → yabanci tablosu."""
+    ve kapaktan ADR oranını (yabanci tablosu) ve dolaşımdaki hisse sayısını (yabanci_kapak) çıkarır."""
     import logging
     from datetime import date, timedelta
     from . import ag
@@ -83,7 +133,7 @@ def hazirla(m, il=None) -> str:
     evren = {r["cik"] for r in s.sorgu("SELECT cik FROM sirket WHERE borsa IN ('NYSE','Nasdaq')")}
     liste = [r for r in yabancilar(s) if r["cik"] in evren]
     bas = (date.today() - timedelta(days=800)).isoformat()
-    n = bulunan = 0
+    n = bulunan = kapakli = 0
     for i, r in enumerate(liste):
         if getattr(m, "_dur", None) is not None and m._dur.is_set():
             break
@@ -102,6 +152,11 @@ def hazirla(m, il=None) -> str:
             continue
         s.upsert("yabanci", {"cik": r["cik"], "form": son["form"], "accn": son["accn"], "filed": son["filed"],
                              "adr_orani": oran, "alinti": (alinti or "bulunamadı")[:400]}, ["cik"])
+        hisse, h_alinti = kapak_hisse(metin)
+        if hisse and son.get("rapor_tarihi"):
+            s.upsert("yabanci_kapak", {"cik": r["cik"], "accn": son["accn"], "tarih": son["rapor_tarihi"],
+                                       "hisse": hisse, "alinti": h_alinti[:400]}, ["cik"])
+            kapakli += 1
         n += 1
         bulunan += oran is not None
-    return f"{n} yabancı şirket; {bulunan} için ADR oranı belirlendi"
+    return f"{n} yabancı şirket; {bulunan} için ADR oranı, {kapakli} için kapak hisse sayısı belirlendi"

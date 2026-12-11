@@ -154,14 +154,17 @@ def segment_serisi(satirlar: list[dict], eksen: str, siklik: str) -> dict:
             continue
         donem = str(_etiket_yil(d)) if siklik == "yillik" else _etiket_ceyrek(d)
         hedef = kar if r["tag"] in KAR_ETIKETLERI else gelir
-        if r["tag"] not in KAR_ETIKETLERI:
-            onc = GELIR_ETIKETLERI.index(r["tag"]) if r["tag"] in GELIR_ETIKETLERI else 9
-        else:
-            onc = 0
-        mevcut = hedef.setdefault(r["uye"], {}).get(donem)
-        anahtar = (-onc, r["filed"] or "")
-        if mevcut is None or anahtar > mevcut[0]:
-            hedef[r["uye"]][donem] = (anahtar, r["deger"])
+        # Etiket başına en son beyan (düzeltilmiş değer) tutulur
+        mevcut = hedef.setdefault(r["uye"], {}).setdefault(donem, {}).get(r["tag"])
+        if mevcut is None or (r["filed"] or "") > mevcut[0]:
+            hedef[r["uye"]][donem][r["tag"]] = (r["filed"] or "", r["deger"])
+    # Gelirde etiketler arasından en büyüğü (karar 97 ile aynı gerekçe: ASC 606 geliri REIT/sigorta segmentlerinde
+    # kira/prim gelirini dışarıda bırakır; segmentin toplamı parçasından küçük olamaz). Faaliyet kârında tek etiket.
+    for tablo in (gelir, kar):
+        for uye, donemler_ in tablo.items():
+            for d, etiketler in donemler_.items():
+                degerler_ = [x[1] for x in etiketler.values() if x[1] is not None]
+                donemler_[d] = (None, max(degerler_) if degerler_ else None)
     donemler = sorted({d for v in gelir.values() for d in v})
     kalemler = []
     for uye, v in gelir.items():

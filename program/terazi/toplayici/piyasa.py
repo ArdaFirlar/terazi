@@ -37,7 +37,31 @@ KUR_SERILERI = {
     "SEK": ("EXSDUS", False), "NOK": ("EXNOUS", False), "DKK": ("EXDNUS", False), "SGD": ("EXSIUS", False),
     "AUD": ("EXUSAL", True), "NZD": ("EXUSNZ", True), "ZAR": ("EXSFUS", False), "THB": ("EXTHUS", False),
     "MYR": ("EXMAUS", False),
+    # H.10'da olmayanlar (karar 101): OECD Main Economic Indicators aylık ortalama kurları (FRED'de; 1 USD = X birim)
+    "CLP": ("CCUSMA02CLM618N", False), "ILS": ("CCUSMA02ILM618N", False), "RUB": ("CCUSMA02RUM618N", False),
+    "IDR": ("CCUSMA02IDM618N", False), "PLN": ("CCUSMA02PLM618N", False),
+    "CZK": ("CCUSMA02CZM618N", False), "HUF": ("CCUSMA02HUM618N", False), "ISK": ("CCUSMA02ISM618N", False),
+    "COP": ("COLCCUSMA02STM", False),
+    # ARS ve TRY bilerek yok: yüksek enflasyon muhasebesi (IAS 29) rakamları dönem sonu alım gücüne göre yeniden
+    # düzenler; aylık ortalama kurla çevirmek eski yılları kat kat şişirir. (FRED: ARGCCUSMA02STM, CCUSMA02TRM618N)
+    # FRED'de hiç olmayanlar: BIS aylık ortalama dolar kurları (anahtarsız; erişilemezse yalnızca uyarı)
+    "PEN": ("BIS:M.PE.PEN.A", False), "PHP": ("BIS:M.PH.PHP.A", False),
 }
+BIS_URL = "https://stats.bis.org/api/v1/data/WS_XRU/{s}?startPeriod={b}&format=csv"
+
+
+def _bis_kur(seri: str, bas: str) -> list[dict]:
+    """BIS WS_XRU CSV'si → makro satırları (tarih = ayın ilk günü)."""
+    import csv
+    import io
+    metin = ag.metin_al(BIS_URL.format(s=seri[4:], b=bas[:7]))
+    satirlar = []
+    for r in csv.DictReader(io.StringIO(metin)):
+        try:
+            satirlar.append({"seri": seri, "tarih": r["TIME_PERIOD"][:7] + "-01", "deger": float(r["OBS_VALUE"])})
+        except (KeyError, ValueError, TypeError):
+            continue
+    return satirlar
 
 
 class AnahtarYok(Exception):
@@ -181,6 +205,15 @@ def fred_guncelle(s: Store) -> int:
     for pb, (seri, _) in KUR_SERILERI.items():
         son = s.tek("SELECT MAX(tarih) t FROM makro WHERE seri=?", (seri,))
         bas = son["t"] if son and son["t"] else "2005-01-01"
+        if seri.startswith("BIS:"):
+            try:
+                satirlar = _bis_kur(seri, bas)
+            except Exception as e:                   # ağ engeli, biçim değişikliği: diğer kurlar sürer
+                log.warning("BIS kuru alınamadı %s (%s): %s", seri, pb, e)
+                continue
+            s.upsert_toplu("makro", satirlar, ["seri", "tarih"])
+            n += len(satirlar)
+            continue
         try:
             d = ag.json_al(FRED_URL.format(s=seri, k=k, b=bas))
         except ag.AgHatasi as e:

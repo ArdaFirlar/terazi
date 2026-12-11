@@ -113,6 +113,12 @@ CREATE TABLE IF NOT EXISTS yabanci (
   id TEXT NOT NULL, cik INTEGER PRIMARY KEY, form TEXT, accn TEXT, filed TEXT, adr_orani REAL, alinti TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+
+-- 20-F/40-F kapağındaki dolaşımdaki adi hisse toplamı (karar 99); ADR oranına bölünerek kullanılır
+CREATE TABLE IF NOT EXISTS yabanci_kapak (
+  id TEXT NOT NULL, cik INTEGER PRIMARY KEY, accn TEXT, tarih TEXT, hisse REAL, alinti TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 """
 
 

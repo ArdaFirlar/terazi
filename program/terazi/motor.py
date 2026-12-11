@@ -27,7 +27,8 @@ log = logging.getLogger("terazi.motor")
 # 2: yatırım harcaması etiketleri, IFRS kavramları, yabancı para birimi çevirisi, ADR oranı (karar 79-84).
 # 3: companyfacts'te eksik beyanlar XBRL örneğinden; USD'ye geçen şirketler; ADR deseni genişledi (karar 94-96).
 # 4: gelir kavramı şirket geçmişindeki ikili karşılaştırmayla seçiliyor; IFRS gelir kalemleri (karar 97).
-FACTS_SURUMU = 4
+# 5: 20-F/40-F kapağından hisse sayısı (karar 99); CLP, ILS, RUB, IDR, PLN, CZK, HUF, ISK, COP, PEN, PHP kurları (karar 101).
+FACTS_SURUMU = 5
 
 KURULUM_ADIMLARI = [
     ("sec_tickers", "SEC ticker listesi"),
@@ -340,8 +341,19 @@ class Motor:
             "sektor_medyan": self.durum_al("sektor_medyan", {}) or {},
             "karne": {r["cik"]: r for r in self.s.sorgu("SELECT cik, olculen, skor, ozet FROM ai_karne WHERE olculen >= 3")},
             "ai_dikkat": self._ai_dikkat(),
+            "kapak": self._kapak_hisseleri(),
             "bugun": date.today().isoformat(),
         }
+
+    def _kapak_hisseleri(self) -> dict[int, tuple[float, str]]:
+        """Yabancıların 20-F/40-F kapağındaki dolaşımdaki hisse (ADS cinsinden) ve dönem sonu (karar 99)."""
+        try:
+            return {r["cik"]: (r["hisse"] / (r["adr_orani"] or 1), r["tarih"]) for r in self.s.sorgu(
+                "SELECT k.cik, k.hisse, k.tarih, y.adr_orani FROM yabanci_kapak k JOIN yabanci y ON y.cik=k.cik "
+                "WHERE k.hisse > 0 AND y.adr_orani > 0 AND k.tarih != ''")}
+        except Exception:
+            log.exception("kapak hisseleri okunamadı")
+            return {}
 
     def degerle_sirket(self, sirket: dict, ctx: dict) -> dict | None:
         cik, ticker = sirket["cik"], sirket["ticker"]
@@ -353,6 +365,7 @@ class Motor:
                 return {"_filtre": f"para birimi çevrilemedi ({meta.get('pb')})"}
             return None
         sr = metrik.seriler(satirlar)
+        _kapak_ekle(sr, ctx.get("kapak", {}).get(cik))
         # Eski veri: son finansal dönem 22 aydan eskiyse (ör. us-gaap'tan IFRS'e geçmiş, eski etiketleri kalmış
         # yabancı şirketler) değerleme yapılmaz.
         son_donem = max((p["bitis"] for m_ in ("gelir", "faaliyet_nakdi", "net_kar")
@@ -648,6 +661,25 @@ class Motor:
             bekleyen = self.s.tek("SELECT COUNT(*) n FROM is_kuyrugu WHERE durum='bekliyor' AND model_gerekli=1")["n"]
             self.bildir("hatirlatma", f"Model {int(kapali.total_seconds() // 3600)} saattir kapalı",
                         f"{bekleyen} AI işi bekliyor.", os_bildirimi=True, tekrar_engel="model_kapali")
+
+
+def _kapak_ekle(sr: dict, kayit: tuple[float, str] | None) -> None:
+    """Yabancı şirketin XBRL'inde o döneme ait (±45 gün) kapak hisse sayısı (dei) yoksa 20-F/40-F kapağındaki sayıyı
+    ekler (karar 99). Net kâr / HBK'nın ima ettiği sayıyla %30'dan fazla ayrışırsa `degerleme.hisse_sayisi` yine ima
+    edileni seçer."""
+    if not kayit:
+        return
+    hisse, tarih = kayit
+    try:
+        sinir = (date.fromisoformat(tarih[:10]) - timedelta(days=45)).isoformat()
+    except ValueError:
+        return
+    seri = sr.setdefault("dolasimdaki_hisse", {"yillik": [], "ceyreklik": []})
+    if any(p["bitis"] >= sinir for p in seri.get("yillik", []) + seri.get("ceyreklik", [])):
+        return
+    seri.setdefault("yillik", []).append({"donem": tarih[:4], "bitis": tarih[:10], "deger": hisse, "turetilmis": False,
+                                          "ilk_beyan": "", "oncelik": 0, "kapak": True})
+    seri["yillik"].sort(key=lambda p: p["bitis"])
 
 
 def _yabanci_notlari(meta: dict) -> list[str]:

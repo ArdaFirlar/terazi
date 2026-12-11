@@ -2,7 +2,7 @@
 
 - 10-K: Madde 1 (iş), 1A (riskler), 3 (davalar), 7 (MD&A; ana belgede yoksa EX-13)
 - 10-Q: Bölüm I Madde 2 (MD&A), Bölüm II Madde 1A (yeni riskler)
-- 8-K (2.02): sonuç bülteni (EX-99.1)
+- 8-K (2.02): sonuç bülteni (EX-99.1); ek yoksa ana belgedeki Madde 2.02 metni (EOG'nin ara güncellemeleri)
 - 20-F: Madde 4 (iş), 3.D (riskler), 5 (faaliyet ve finansal inceleme), 8.A.7 (davalar)
 - 40-F: AIF eki (iş, riskler, davalar) + MD&A eki
 - 6-K: dönem sonuç bülteni (plan sırasında seçilir)
@@ -271,10 +271,75 @@ def _yedekle(bol: dict, metin: str, form: str) -> dict:
         bol["davalar"] = baslik_bolumu(metin, "legal proceedings", _DAVA_SON, en_az=200)[:8_000] or bol.get("davalar", "")
     if "is" in bol and token_tahmini(bol["is"]) < 400:
         bol["is"] = baslik_bolumu(metin, "business", _IS_SON) or bol["is"]
+    if "is" in bol and token_tahmini(bol["is"]) < 400:     # yıllık rapor biçimi (Citi): "OVERVIEW"
+        bol["is"] = baslik_bolumu(metin, "overview|business overview",
+                                  _IS_SON + r"|management.s discussion and analysis[^\n]{0,90}|executive summary") or bol["is"]
     return bol
 
 
+# Yapısal arama başarısız olursa (çapraz atıflı 20-F'ler: Petrobras, BP, Shell, Unilever, Rio Tinto…) bölüme özgü
+# ifadelerin en yoğun olduğu pencere alınır (karar 100).
+_YOGUN_MDNA = re.compile(r"(?i)\b(?:compared (?:to|with)|year[- ]on[- ]year|versus (?:the )?(?:prior|previous) year|"
+                         r"(?:from|over) the (?:prior|previous) year)\b|\b(?:revenues?|sales|turnover|net income|net profit|"
+                         r"operating (?:profit|income)|ebitda|margins?|cash flows?|production|volumes?)\b[^.\n]{0,60}?"
+                         r"\b(?:increased|decreased|rose|fell|declined|grew|amounted to|totall?ed)\b")
+_YOGUN_RISK = re.compile(r"(?i)\b(?:could|may|might)\b[^.\n]{0,140}?\b(?:adversely|materially|negatively|harm|adverse effect|"
+                         r"reduce our|impair)\b")
+_YOGUN_IS = re.compile(r"(?i)\bour (?:products|customers|strategy|business(?:es)?|operations|brands|services|segments?)\b|"
+                       r"\bwe (?:operate|offer|provide|sell|manufacture|produce|serve|develop)\b|market share|competitors?\b")
+
+
+def yogunluk_bolumu(metin: str, desen: re.Pattern, pencere: int = 40_000, adim: int = 4_000, en_az: int = 8,
+                    ceza: re.Pattern | None = None) -> str:
+    """Desenin en sık geçtiği `pencere` uzunluğundaki bölüm (paragraf sınırına hizalı). İlk %3 (kapak, içindekiler)
+    atlanır; `ceza` deseninin eşleşmeleri yarım puan düşürür (MD&A ararken risk dili). En iyi pencerede `en_az`'dan
+    az eşleşme varsa boş döner."""
+    if not metin:
+        return ""
+    konumlar = [m.start() for m in desen.finditer(metin)]
+    cezalar = [m.start() for m in ceza.finditer(metin)] if ceza else []
+    if len(konumlar) < en_az:
+        return ""
+    import bisect
+    bas0 = int(len(metin) * 0.03)
+    en_iyi, en_iyi_bas = 0, None
+    for bas in range(bas0, max(bas0 + 1, len(metin) - pencere // 2), adim):
+        n = bisect.bisect_left(konumlar, bas + pencere) - bisect.bisect_left(konumlar, bas)
+        if cezalar:
+            n -= 0.5 * (bisect.bisect_left(cezalar, bas + pencere) - bisect.bisect_left(cezalar, bas))
+        if n > en_iyi:
+            en_iyi, en_iyi_bas = n, bas
+    if en_iyi < en_az or en_iyi_bas is None:
+        return ""
+    # pencereyi ilk eşleşmenin olduğu paragrafın başına kaydır
+    ilk = konumlar[bisect.bisect_left(konumlar, en_iyi_bas)]
+    bas = metin.rfind("\n\n", max(0, ilk - 3_000), ilk)
+    bas = bas + 2 if bas >= 0 else ilk
+    return metin[bas: bas + pencere]
+
+
+def _basarisiz(bolum_metni: str, en_az_token: int, metin: str) -> bool:
+    """Bölüm bulunamamış (çok kısa), sonu bulunamayıp başlık aramasının tavanına (200 bin) dayanmış ya da belgenin
+    yarısından fazlasını almış."""
+    n = len(bolum_metni)
+    return token_tahmini(bolum_metni) < en_az_token or n == 200_000 or (len(metin) > 400_000 and n > 0.5 * len(metin))
+
+
 def _20f_bolumleri(metin: str) -> dict[str, str]:
+    bol = _20f_yapisal(metin)
+    for alan, en_az, desen, pencere, ceza in (("mdna", 2000, _YOGUN_MDNA, 40_000, _YOGUN_RISK),
+                                               ("riskler", 300, _YOGUN_RISK, 60_000, None),
+                                               ("is", 400, _YOGUN_IS, 48_000, _YOGUN_RISK)):
+        if _basarisiz(bol[alan], en_az, metin):
+            yedek = yogunluk_bolumu(metin, desen, pencere=pencere, ceza=ceza)
+            if yedek:
+                bol[alan] = yedek
+            elif len(bol[alan]) == 200_000 or (len(metin) > 400_000 and len(bol[alan]) > 0.5 * len(metin)):
+                bol[alan] = ""
+    return bol
+
+
+def _20f_yapisal(metin: str) -> dict[str, str]:
     """20-F: Madde 4 (şirket hakkında bilgi), 3.D (risk faktörleri), 5 (faaliyet ve finansal inceleme = MD&A),
     8.A.7 (davalar)."""
     madde3 = bolum(metin, "3", ("key information",))
@@ -309,12 +374,18 @@ def bolumler(metin: str, form: str) -> dict[str, str]:
     metin = metin.translate(_INCE_BOSLUK)          # "Item\u20095." gibi ince boşluklar (uzunluk değişmez)
     f = form.upper().split("/")[0]
     if f in ("10-K", "10-KT"):
-        return _yedekle({
+        bol = _yedekle({
             "is": bolum(metin, "1", ONEK_10K["1"]),
             "riskler": bolum(metin, "1a", ONEK_10K["1a"]),
             "davalar": bolum(metin, "3", ONEK_10K["3"]),
             "mdna": _mdna_tamamla(bolum(metin, "7", ONEK_10K["7"]), metin),
         }, metin, f)
+        # Yıllık rapor biçimindeki 10-K'lar (Citi: "Item 1" yok, iş tanımı "OVERVIEW" başlığıyla): karar 100
+        for alan, en_az, desen, pencere in (("is", 400, _YOGUN_IS, 48_000), ("riskler", 300, _YOGUN_RISK, 60_000)):
+            if _basarisiz(bol[alan], en_az, metin):
+                yedek = yogunluk_bolumu(metin, desen, pencere=pencere, ceza=_YOGUN_RISK if alan == "is" else None)
+                bol[alan] = yedek or (bol[alan] if len(bol[alan]) != 200_000 else "")
+        return bol
     if f == "10-Q":
         mdna, kon = bolum_konum(metin, "2", ("management",))
         ii = _bolum_ii_baslangici(metin, max(kon, 0) + len(mdna) // 2) if mdna else 0
@@ -381,6 +452,28 @@ def sonuc_bulteni_dosyasi(cik: int, accn: str) -> str | None:
             adaylar.append((0 if r["tur"] in ("EX-99.1", "EX-99") else 1, r["dosya"]))
     adaylar.sort()
     return adaylar[0][1] if adaylar else None
+
+
+_MADDE_202 = re.compile(r"(?i)item\s*2\.02\.?\s*results\s+of\s+operations")
+_MADDE_SONRAKI = re.compile(r"(?i)\bitem\s*[3-9]\.\d\d\b|\bsignatures?\b\s|forward[- ]looking statements\b(?=[^.]{0,40}(?:this|the) current report)")
+
+
+def madde_202(metin: str, en_az: int = 800) -> str:
+    """Ek (EX-99) yoksa 8-K ana belgesindeki Madde 2.02 metni. EOG gibi şirketler ara dönem güncellemelerini
+    (vergi beklentisi, gerçekleşen fiyatlar, türev ödemeleri) doğrudan bu maddeye yazar. Madde yalnızca bir eke
+    atıf yapıyorsa ya da çok kısaysa boş döner (belge atlanır)."""
+    m = None
+    for m in _MADDE_202.finditer(metin):
+        pass                                         # son eşleşme: içindekiler/kapak tekrarlarını atla
+    if not m:
+        return ""
+    govde = metin[m.end():]
+    son = _MADDE_SONRAKI.search(govde, 50)
+    govde = govde[:son.start()] if son else govde[:20_000]
+    govde = govde.strip()
+    if len(govde) < en_az:
+        return ""
+    return "Item 2.02 Results of Operations and Financial Condition\n" + govde
 
 
 # 6-K: yabancı ihraççıların her türlü duyurusu bu formla gelir; yalnızca dönem sonuçları okunur.
@@ -485,9 +578,42 @@ def _40f_metni(cik: int, accn: str) -> str:
                 y = _mdna_yedek(m)
                 if token_tahmini(y) >= 400:
                     parcalar.append("=== EK: MD&A ===\n" + y)
+    if not any(p.startswith("=== EK: MD&A ===") for p in parcalar):
+        y = _6k_mdna(cik, accn)
+        if y:
+            parcalar.append("=== EK: MD&A ===\n" + y)
     if not parcalar:
         raise ValueError("40-F içinde AIF ya da MD&A bulunamadı")
     return "\n\n".join(parcalar)
+
+
+SUB_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
+
+
+def _6k_mdna(cik: int, accn: str, gun: int = 10) -> str:
+    """40-F'te MD&A yoksa (Canadian National): 40-F'ten ±10 gün içinde verilen 6-K'ların eklerinde yıllık MD&A
+    (karar 100). Açıklamasında 'annual' geçen ek önce gelir."""
+    from datetime import date
+    try:
+        r = ag.json_al(SUB_URL.format(cik=cik)).get("filings", {}).get("recent", {})
+        formlar, tarihler, accnler = r.get("form", []), r.get("filingDate", []), r.get("accessionNumber", [])
+        t40 = next((tarihler[i] for i, a in enumerate(accnler) if a == accn), None)
+        if not t40:
+            return ""
+        d40 = date.fromisoformat(t40)
+        adaylar = sorted((abs((date.fromisoformat(tarihler[i]) - d40).days), accnler[i]) for i, f in enumerate(formlar)
+                         if f == "6-K" and abs((date.fromisoformat(tarihler[i]) - d40).days) <= gun)
+        for _, a in adaylar:
+            ekler = [x for x in dizin(cik, a) if x["dosya"].lower().endswith((".htm", ".html", ".txt"))
+                     and _EK_MDNA_ACIK.search(f"{x['aciklama']} {x['dosya']}")]
+            ekler.sort(key=lambda x: "annual" not in x["aciklama"].lower())
+            for x in ekler:
+                m = _dosya_metni(cik, a, x["dosya"])
+                if token_tahmini(m) >= 400:
+                    return m
+    except (ag.AgHatasi, ValueError) as e:
+        log.warning("6-K MD&A aranamadı %s %s: %s", cik, accn, e)
+    return ""
 
 
 def belge_bos(m: str) -> bool:
@@ -515,14 +641,17 @@ def getir(cik: int, accn: str, form: str, ana_belge: str | None) -> str:
     """Belgenin düz metni (önbellekten ya da SEC'ten). 8-K'da sonuç bülteni, 6-K'da plan sırasında seçilmiş
     sonuç dosyası (ana_belge), 40-F'de AIF + MD&A ekleri; MD&A'sı ana belgede olmayan 10-K'da EX-13 eklenir."""
     m = _onbellek_oku(cik, accn)
-    if m is not None:
-        return m
     f = form.upper()
+    if m is not None and not (f.startswith("40-F") and "=== EK: MD&A ===" not in m):
+        return m                                     # MD&A'sız önbelleklenmiş 40-F yeniden kurulur (karar 100)
     if f.startswith("8-K"):
         dosya = sonuc_bulteni_dosyasi(cik, accn)
-        if not dosya:
-            raise ValueError("8-K içinde EX-99 sonuç bülteni yok")
-        metin = _dosya_metni(cik, accn, dosya)
+        if dosya:
+            metin = _dosya_metni(cik, accn, dosya)
+        else:
+            metin = madde_202(_dosya_metni(cik, accn, ana_belge)) if ana_belge else ""
+            if not metin:
+                raise ValueError("8-K içinde EX-99 sonuç bülteni yok")
     elif f.startswith("40-F"):
         metin = _40f_metni(cik, accn)
     else:
