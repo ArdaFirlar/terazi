@@ -38,18 +38,45 @@ def hisse_sayisi(sr: dict) -> float | None:
         noktalar = [p for p in noktalar if p["bitis"] >= sinir and p["deger"] > 0]
         return max(noktalar, key=lambda p: p["bitis"])["deger"] if noktalar else None
     kapak, ort = son("dolasimdaki_hisse"), son("hisse_sayisi")
-    ima = None
-    net, hbk = metrik.ttm(sr, "net_kar"), metrik.ttm(sr, "hbk")
-    # HBK serisi eskiyse (ör. yalnızca 2010'a kadar etiketlenmiş) ima edilen sayı anlamsızdır
-    hbk_son = max((p["bitis"] for p in sr.get("hbk", {}).get("yillik", []) + sr.get("hbk", {}).get("ceyreklik", [])), default="")
-    if hbk_son < sinir:
-        hbk = None
-    if net and hbk and net > 0 and hbk > 0:
-        ima = net / hbk
+    ima = _ima_hisse(sr, sinir)
     secim = kapak or ort or ima
     if secim and ima and abs(secim / ima - 1) > 0.30:
         secim = ima
     return secim
+
+
+def _ima_hisse(sr: dict, sinir: str) -> float | None:
+    """Net kâr / HBK ile ima edilen hisse sayısı, AYNI dönemlerin eşleştirilmesiyle (karar 110).
+
+    Eskiden TTM net kâr / TTM HBK kullanılıyordu; HBK'nın bir çeyreği eksikse TTM yıllık değere düşüyor ve iki pay
+    farklı dönemleri kapsıyordu (COF: birleşme zararlı 2025 yıllık HBK'sı ile 2026 TTM net kâr → 2,7 mr hisse, gerçek
+    0,6 mr). Artık son 18 aydaki, ikisi de doğrudan beyan edilmiş (türetilmemiş), aynı işaretli, eşleşen dönemlerin
+    oranlarının medyanı alınır; en az 2 dönem ve oranların %15 içinde tutarlı olması gerekir. Yoksa son yıllık eşleşme."""
+    def harita(m, sk):
+        return {(p.get("baslangic", ""), p["bitis"]): p for p in sr.get(m, {}).get(sk, [])
+                if p["bitis"] >= sinir and not p.get("turetilmis")}
+    oranlar = []
+    for sk in ("ceyreklik", "yillik"):
+        nk, hb = harita("net_kar", sk), harita("hbk", sk)
+        for k, p in nk.items():
+            h = hb.get(k)
+            if h is None:
+                # başlangıç alanı olmayan seriler için yalnızca bitişe göre eşleştir
+                h = next((x for (b_, e_), x in hb.items() if e_ == k[1]), None)
+            if h and h["deger"] and p["deger"] and (p["deger"] > 0) == (h["deger"] > 0) and abs(h["deger"]) > 0.01:
+                oranlar.append((sk, p["bitis"], p["deger"] / h["deger"]))
+        if sk == "ceyreklik" and len(oranlar) >= 2:
+            break
+    if not oranlar:
+        return None
+    oranlar.sort(key=lambda x: x[1])
+    son = [o[2] for o in oranlar[-4:]]
+    m = st.median(son)
+    if m <= 0:
+        return None
+    if len(son) >= 2 and max(abs(o / m - 1) for o in son) > 0.15:
+        return None   # dönemler birbirini tutmuyor (sınıf/birim karmaşası): güvenilmez
+    return m
 
 
 def ana_ortak_payi(sr: dict) -> float | None:
@@ -85,7 +112,7 @@ def dcf(fcf0: float, g: float, r: float, g_t: float, yil: int = 10) -> float:
 
 
 def hesapla(sr: dict, fiyat: float | None, ayar: dict, enflasyon: float, deger_turu: str = "Normal",
-            sektor_medyan: dict | None = None, buyume_bilgi: dict | None = None) -> dict:
+            sektor_medyan: dict | None = None, buyume_bilgi: dict | None = None, sic=None) -> dict:
     """Bir şirketin değer aralığı ve ilgili göstergeleri."""
     d = ayar["degerleme"]
     r = enflasyon + d["hedef_reel_getiri"]
@@ -144,8 +171,24 @@ def hesapla(sr: dict, fiyat: float | None, ayar: dict, enflasyon: float, deger_t
         g0 = min(g0, enflasyon)
     sonuc["buyume"] = g0
 
+    if deger_turu == "Banka/sigorta" and str(sic or "") == "6211" and _nakit_kar_uyumlu(sr):
+        # Karar 109: 6211'de varlık yöneticileri de var (BLK, SEIC); nakit akışı kârı izliyorsa bilançosu müşteri
+        # parasıyla şişmemiştir → normal SNA modeli.
+        deger_turu = "Normal"
+        sonuc["deger_turu"] = "Normal"
+        sonuc["aciklama"].append("Aracı kurum kodunda ama nakit akışı kârı izliyor (varlık yöneticisi gibi): SNA modeli.")
+    try:
+        sic_n = int(sic)
+    except (TypeError, ValueError):
+        sic_n = 0
+    if deger_turu == "Normal" and 6000 <= sic_n <= 6799 and sic_n != 6798 and not _nakit_kar_uyumlu(sr):
+        # Karar 109: finans kodunda (sigorta/yatırım/aracı: AMP, LPLA) nakit akışı kârı izlemiyorsa müşteri ya da
+        # poliçe akışları SNA'yı bozuyordur → finans modeli.
+        deger_turu = "Banka/sigorta"
+        sonuc["deger_turu"] = "Banka/sigorta"
+        sonuc["aciklama"].append("Finans kodunda ve nakit akışı kârı izlemiyor (müşteri/poliçe akışları): finans modeli.")
     if deger_turu == "Banka/sigorta":
-        return _banka(sr, fiyat, hisse, r, g_t, sonuc)
+        return _finans(sr, fiyat, hisse, r, g_t, g0, d, sonuc)
 
     if len(marjlar) < 3 or not gelir_ttm or gelir_ttm <= 0:
         sonuc["spekulatif"] = 1
@@ -257,7 +300,86 @@ def _borc(sr: dict) -> float:
     return toplam
 
 
+def _nakit_kar_uyumlu(sr: dict) -> bool:
+    """Son 5 yılda (faaliyet nakdi − yatırım) / toplam net kâr hep 0,5–2 arasındaysa True (en az 3 yıl)."""
+    fn, yh = _yillik_harita(sr, "faaliyet_nakdi"), _yillik_harita(sr, "yatirim_harcamasi")
+    net = _yillik_harita(sr, "net_kar_toplam") or _yillik_harita(sr, "net_kar")
+    yillar = [y for y in sorted(net)[-5:] if y in fn and net[y] > 0]
+    if len(yillar) < 3:
+        return False
+    oran = [(fn[y] - yh.get(y, 0.0)) / net[y] for y in yillar]
+    return all(0.5 <= o <= 2.0 for o in oran)
+
+
+def artik_gelir(b0: float, roe: float, g: float, r: float, g_t: float, yil: int = 10) -> float:
+    """Artık gelir modeli, hisse başı. Defter değeri g'den g_t'ye doğrusal sönen hızla büyür; ROE, r'nin
+    üstündeki fazlasının yarısını kalıcı tutarak (rekabet avantajı varsayımı) doğrusal olarak söner.
+    Değer = B0 + Σ (ROE_t − r)·B_(t−1) / (1+r)^t + terminal."""
+    if r <= g_t:
+        g_t = r - 0.01
+    roe_son = r + (roe - r) * 0.5 if roe > r else roe
+    b, deger = b0, b0
+    for t in range(1, yil + 1):
+        k = (t - 1) / max(1, yil - 1)
+        roe_t = roe + (roe_son - roe) * k
+        deger += (roe_t - r) * b / (1 + r) ** t
+        b *= 1 + (g + (g_t - g) * k)
+    terminal = (roe_son - r) * b / (r - g_t)
+    return deger + terminal / (1 + r) ** yil
+
+
+def _finans(sr, fiyat, hisse, r, g_t, g0, d, sonuc):
+    """Banka/sigorta/aracı kurum (karar 109): büyüme aşamalı artık gelir modeli.
+
+    Nakit akışı müşteri/mevduat bakiyelerini içerdiği için SNA yerine ana ortaklık kârı ve özkaynak kullanılır.
+    ROE: son 3 yılın medyanı (kötü senaryo: 5 yıllık medyan ile ROE − 3 puanın küçüğü). Büyüme: gelir büyümesi ile
+    içsel büyümenin (ROE × elde tutma) küçüğü."""
+    oz = metrik.son_stok(sr, "ozkaynak")
+    net = metrik.ttm(sr, "net_kar")
+    if not oz or oz <= 0 or not hisse or net is None:
+        sonuc["spekulatif"] = 1
+        sonuc["aciklama"].append("Özkaynak ya da kâr verisi eksik.")
+        return sonuc
+    ny, oy = _yillik_harita(sr, "net_kar"), _yillik_harita(sr, "ozkaynak")
+    yillar = [y for y in sorted(ny) if y in oy and oy[y] > 0][-5:]
+    roe5 = [ny[y] / oy[y] for y in yillar]
+    roe = st.median(roe5[-3:]) if len(roe5) >= 3 else net / oz
+    roe_kotu = min(roe - 0.03, st.median(roe5)) if roe5 else roe - 0.03
+    tem, ga = _yillik_harita(sr, "temettu"), _yillik_harita(sr, "geri_alim")
+    dag = [(tem.get(y, 0.0) + ga.get(y, 0.0)) / ny[y] for y in yillar if ny[y] > 0]
+    dagitim = min(1.0, max(0.0, st.median(dag))) if dag else 0.5
+    g_ic = roe * (1 - dagitim)
+    g = max(min(g0, g_ic), min(g_t, g_ic)) if roe > 0 else 0.0
+    b0 = oz / hisse
+    g_kotu = g * d["kotu_carpan"] - d["kotu_eksi"]
+    g_iyi = g * d["iyi_carpan"] if g > 0 else g * 0.5 + 0.02
+
+    def deger(roe_, g_):
+        return max(0.0, artik_gelir(b0, roe_, g_, r, g_t, d["dcf_yil"]))
+    sonuc.update({"kotu": deger(roe_kotu, g_kotu), "baz": deger(roe, g), "iyi": deger(roe + 0.02, g_iyi),
+                  "roe": roe, "dagitim": dagitim, "buyume": g, "fcf_marji": None})
+    sonuc["aciklama"].append(f"Finans modeli (artık gelir): ROE %{roe * 100:.1f}, dağıtım %{dagitim * 100:.0f}, "
+                             f"büyüme %{g * 100:.1f} (gelir büyümesi ile ROE × elde tutmanın küçüğü).")
+    if fiyat and fiyat > 0:
+        lo, hi = -0.10, 0.60
+        f_lo, f_hi = deger(roe, lo) - fiyat, deger(roe, hi) - fiyat
+        if f_lo * f_hi < 0:
+            for _ in range(60):
+                orta = (lo + hi) / 2
+                if (deger(roe, orta) - fiyat) * f_lo > 0:
+                    lo = orta
+                else:
+                    hi = orta
+            sonuc["ima_buyume"] = (lo + hi) / 2
+        else:
+            # ROE ≈ r iken büyüme değeri değiştirmez; sınır değeri yanıltıcı olur
+            sonuc["ima_buyume"] = None
+    _carpanlar(sr, fiyat, hisse, sonuc, None)
+    return sonuc
+
+
 def _banka(sr, fiyat, hisse, r, g_t, sonuc):
+    """ESKİ (karar 109'a kadar): basit gerekçeli PD/DD. Geri almak için _finans yerine çağrılabilir."""
     """Banka/sigorta: ROE'ye dayalı gerekçeli PD/DD = (ROE − g) / (r − g)."""
     oz = metrik.son_stok(sr, "ozkaynak")
     net = metrik.ttm(sr, "net_kar")
@@ -348,6 +470,8 @@ def tutarlilik(sonuc: dict, sr: dict, fiyat: float | None) -> str | None:
         return "veri tutarsız (hisse sınıfı ya da birim)"
     if sonuc.get("baz") and not (0.02 < sonuc["baz"] / fiyat < 50):
         return "veri tutarsız (değer / fiyat)"
+    # Karar 110: kapak sayısıyla 3 kat sınırı denendi, ADR'leri (BABA) ve çok sınıflıları (FOXA, HEI) yanlışlıkla eledi;
+    # kaldırıldı. COF tipi hata _ima_hisse'deki dönem eşleştirme ve tutarlılık şartıyla önleniyor.
     return None
 
 

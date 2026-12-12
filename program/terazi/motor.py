@@ -390,7 +390,8 @@ class Motor:
         fiyat = f["kapanis"] if f else None
         tur = sirket.get("deger_turu") or "Normal"
         dg = degerleme.hesapla(sr, fiyat, a, ctx["enflasyon"], tur, ctx["sektor_medyan"].get(sirket.get("sektor") or ""),
-                               _buyume_bilgisi(ctx.get("buyume", {}).get(cik), sirket.get("sic")))
+                               _buyume_bilgisi(ctx.get("buyume", {}).get(cik), sirket.get("sic")), sirket.get("sic"))
+        tur = dg.get("deger_turu") or tur   # karar 109: 6211 varlık yöneticileri Normal'e dönebilir
         # İnce marjlıysa ve model henüz bakmadıysa büyüme türünü sor (karar 105); ilk okumadan önce gelir
         if dg.get("ince_marj") and cik not in ctx.get("buyume", {}) and ctx["a"].get("ai", {}).get("buyume_etiketi", True):
             self.q.ekle("ai_buyume", {"cik": cik, "ticker": ticker}, kq.ONCELIK_NORMAL - 5, f"Büyüme türü: {ticker}",
